@@ -1,0 +1,1111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Customer Support Workspace</title>
+    <style>
+        :root {
+            --bg: #f6f7f9;
+            --surface: #ffffff;
+            --surface-soft: #f9fafb;
+            --surface-strong: #eef2f6;
+            --border: #dce3ea;
+            --border-strong: #c8d2dc;
+            --text: #17212b;
+            --muted: #65717f;
+            --muted-strong: #46525f;
+            --teal: #0f766e;
+            --teal-soft: #e6f4f1;
+            --blue: #2563eb;
+            --blue-soft: #eaf1ff;
+            --amber: #a15c07;
+            --amber-soft: #fff5df;
+            --rose: #be123c;
+            --rose-soft: #fff0f3;
+            --green: #15803d;
+            --green-soft: #eaf7ee;
+            --shadow: 0 18px 45px rgba(23, 33, 43, 0.08);
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            min-height: 100vh;
+            color: var(--text);
+            background:
+                linear-gradient(180deg, #fbfcfd 0%, var(--bg) 36%, #edf1f5 100%);
+            font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        }
+
+        button,
+        input {
+            font: inherit;
+        }
+
+        button {
+            border: 0;
+        }
+
+        .workspace {
+            width: min(1440px, calc(100vw - 32px));
+            min-height: 100vh;
+            margin: 0 auto;
+            padding: 20px 0;
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+        }
+
+        .topbar {
+            min-height: 76px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 18px;
+            padding: 18px 20px;
+            background: rgba(255, 255, 255, 0.9);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            box-shadow: var(--shadow);
+        }
+
+        .brand {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            min-width: 0;
+        }
+
+        .brand-mark {
+            width: 42px;
+            height: 42px;
+            display: grid;
+            place-items: center;
+            border-radius: 8px;
+            background: var(--teal-soft);
+            color: var(--teal);
+            font-weight: 800;
+            letter-spacing: 0;
+        }
+
+        .brand-copy {
+            min-width: 0;
+        }
+
+        .eyebrow {
+            margin: 0 0 3px;
+            color: var(--muted);
+            font-size: 12px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0;
+        }
+
+        h1,
+        h2,
+        h3,
+        p {
+            margin: 0;
+        }
+
+        h1 {
+            font-size: 22px;
+            line-height: 1.2;
+            letter-spacing: 0;
+        }
+
+        .topbar-meta {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: flex-end;
+            gap: 8px;
+        }
+
+        .status-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            min-height: 32px;
+            padding: 0 11px;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            background: var(--surface-soft);
+            color: var(--muted-strong);
+            font-size: 12px;
+            font-weight: 700;
+            white-space: nowrap;
+        }
+
+        .status-dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 999px;
+            background: var(--green);
+            box-shadow: 0 0 0 3px var(--green-soft);
+        }
+
+        .layout {
+            flex: 1;
+            display: grid;
+            grid-template-columns: minmax(0, 1.55fr) minmax(360px, 0.95fr);
+            gap: 16px;
+            min-height: 0;
+        }
+
+        .panel {
+            min-height: 0;
+            display: flex;
+            flex-direction: column;
+            background: rgba(255, 255, 255, 0.94);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            box-shadow: var(--shadow);
+            overflow: hidden;
+        }
+
+        .panel-header {
+            min-height: 66px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 16px;
+            padding: 16px 18px;
+            border-bottom: 1px solid var(--border);
+            background: var(--surface);
+        }
+
+        .panel-title {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            min-width: 0;
+        }
+
+        .panel-symbol {
+            width: 34px;
+            height: 34px;
+            display: grid;
+            place-items: center;
+            border-radius: 8px;
+            color: var(--teal);
+            background: var(--teal-soft);
+            font-weight: 800;
+        }
+
+        .panel-title h2 {
+            font-size: 16px;
+            line-height: 1.25;
+        }
+
+        .panel-title p {
+            margin-top: 2px;
+            color: var(--muted);
+            font-size: 12px;
+        }
+
+        .messages {
+            flex: 1;
+            min-height: 420px;
+            max-height: calc(100vh - 240px);
+            overflow-y: auto;
+            padding: 18px;
+            background:
+                linear-gradient(180deg, rgba(249, 250, 251, 0.82), rgba(255, 255, 255, 0.9));
+        }
+
+        .empty-state {
+            height: 100%;
+            min-height: 300px;
+            display: grid;
+            place-items: center;
+            text-align: center;
+            color: var(--muted);
+            padding: 28px;
+        }
+
+        .empty-state-inner {
+            max-width: 480px;
+        }
+
+        .empty-state-title {
+            margin-bottom: 8px;
+            color: var(--text);
+            font-size: 18px;
+            font-weight: 800;
+        }
+
+        .empty-state-text {
+            line-height: 1.6;
+            font-size: 14px;
+        }
+
+        .message-row {
+            display: flex;
+            align-items: flex-start;
+            gap: 10px;
+            margin-bottom: 14px;
+        }
+
+        .message-row.user {
+            flex-direction: row-reverse;
+        }
+
+        .avatar {
+            width: 34px;
+            height: 34px;
+            flex: 0 0 34px;
+            display: grid;
+            place-items: center;
+            border-radius: 8px;
+            color: var(--muted-strong);
+            background: var(--surface-strong);
+            font-size: 12px;
+            font-weight: 800;
+        }
+
+        .message-row.user .avatar {
+            color: #ffffff;
+            background: var(--teal);
+        }
+
+        .message-bubble {
+            max-width: min(720px, 82%);
+            padding: 12px 14px;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            background: var(--surface);
+            line-height: 1.58;
+            font-size: 14px;
+            box-shadow: 0 6px 18px rgba(23, 33, 43, 0.05);
+            overflow-wrap: anywhere;
+        }
+
+        .message-row.user .message-bubble {
+            border-color: rgba(15, 118, 110, 0.32);
+            background: var(--teal-soft);
+        }
+
+        .message-label {
+            display: block;
+            margin-bottom: 4px;
+            color: var(--muted);
+            font-size: 11px;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0;
+        }
+
+        .composer {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) auto;
+            gap: 10px;
+            padding: 14px;
+            border-top: 1px solid var(--border);
+            background: var(--surface);
+        }
+
+        .input-wrap {
+            position: relative;
+        }
+
+        #user-input {
+            width: 100%;
+            height: 46px;
+            padding: 0 14px;
+            border: 1px solid var(--border-strong);
+            border-radius: 8px;
+            color: var(--text);
+            background: var(--surface-soft);
+            outline: none;
+            transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+        }
+
+        #user-input:focus {
+            border-color: rgba(15, 118, 110, 0.62);
+            background: var(--surface);
+            box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.12);
+        }
+
+        .send-btn {
+            min-width: 92px;
+            height: 46px;
+            padding: 0 16px;
+            border-radius: 8px;
+            background: var(--teal);
+            color: #ffffff;
+            font-weight: 800;
+            cursor: pointer;
+            transition: transform 0.16s ease, background 0.16s ease, opacity 0.16s ease;
+        }
+
+        .send-btn:hover:not(:disabled) {
+            background: #0d625d;
+            transform: translateY(-1px);
+        }
+
+        .send-btn:disabled,
+        #user-input:disabled {
+            opacity: 0.62;
+            cursor: not-allowed;
+        }
+
+        .loading {
+            display: none;
+            align-items: center;
+            gap: 9px;
+            padding: 0 18px 14px;
+            color: var(--muted);
+            background: var(--surface);
+            font-size: 13px;
+        }
+
+        .loading.is-visible {
+            display: flex;
+        }
+
+        .spinner {
+            width: 16px;
+            height: 16px;
+            border: 2px solid var(--border);
+            border-top-color: var(--teal);
+            border-radius: 999px;
+            animation: spin 0.75s linear infinite;
+        }
+
+        @keyframes spin {
+            to {
+                transform: rotate(360deg);
+            }
+        }
+
+        .log-panel {
+            min-height: 0;
+        }
+
+        .refresh-btn {
+            height: 34px;
+            padding: 0 12px;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            color: var(--muted-strong);
+            background: var(--surface-soft);
+            font-size: 12px;
+            font-weight: 800;
+            cursor: pointer;
+        }
+
+        .refresh-btn:hover {
+            border-color: var(--border-strong);
+            background: var(--surface-strong);
+        }
+
+        .log-list {
+            flex: 1;
+            min-height: 420px;
+            max-height: calc(100vh - 176px);
+            overflow-y: auto;
+            padding: 12px;
+            background: var(--surface-soft);
+        }
+
+        .log-entry {
+            display: grid;
+            grid-template-columns: auto minmax(0, 1fr);
+            gap: 10px;
+            padding: 12px;
+            margin-bottom: 10px;
+            border: 1px solid var(--border);
+            border-left: 4px solid var(--muted);
+            border-radius: 8px;
+            background: var(--surface);
+        }
+
+        .log-entry.ai-response,
+        .log-entry.tool-result {
+            border-left-color: var(--green);
+        }
+
+        .log-entry.tool-call {
+            border-left-color: var(--blue);
+        }
+
+        .log-entry.user-input {
+            border-left-color: var(--amber);
+        }
+
+        .log-entry.system-message {
+            border-left-color: var(--teal);
+        }
+
+        .log-entry.error {
+            border-left-color: var(--rose);
+        }
+
+        .log-badge {
+            min-width: 54px;
+            height: 24px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            padding: 0 8px;
+            border-radius: 8px;
+            background: var(--surface-strong);
+            color: var(--muted-strong);
+            font-size: 11px;
+            font-weight: 800;
+        }
+
+        .log-entry.ai-response .log-badge,
+        .log-entry.tool-result .log-badge {
+            color: var(--green);
+            background: var(--green-soft);
+        }
+
+        .log-entry.tool-call .log-badge {
+            color: var(--blue);
+            background: var(--blue-soft);
+        }
+
+        .log-entry.user-input .log-badge {
+            color: var(--amber);
+            background: var(--amber-soft);
+        }
+
+        .log-entry.system-message .log-badge {
+            color: var(--teal);
+            background: var(--teal-soft);
+        }
+
+        .log-entry.error .log-badge {
+            color: var(--rose);
+            background: var(--rose-soft);
+        }
+
+        .log-body {
+            min-width: 0;
+        }
+
+        .log-title {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            color: var(--text);
+            font-size: 13px;
+            font-weight: 800;
+        }
+
+        .log-timestamp {
+            flex: 0 0 auto;
+            color: var(--muted);
+            font-size: 11px;
+            font-weight: 700;
+        }
+
+        .log-content {
+            margin-top: 6px;
+            color: var(--muted-strong);
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+            font-size: 12px;
+            line-height: 1.45;
+        }
+
+        .modal {
+            display: none;
+            position: fixed;
+            inset: 0;
+            z-index: 1000;
+            align-items: center;
+            justify-content: center;
+            padding: 18px;
+            background: rgba(23, 33, 43, 0.54);
+        }
+
+        .modal.is-visible {
+            display: flex;
+        }
+
+        .modal-dialog {
+            width: min(560px, 100%);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            background: var(--surface);
+            box-shadow: 0 24px 70px rgba(23, 33, 43, 0.22);
+            overflow: hidden;
+        }
+
+        .modal-header {
+            padding: 18px;
+            border-bottom: 1px solid var(--border);
+            background: var(--surface-soft);
+        }
+
+        .modal-header h3 {
+            font-size: 17px;
+        }
+
+        .modal-header p {
+            margin-top: 5px;
+            color: var(--muted);
+            font-size: 13px;
+        }
+
+        .modal-body {
+            max-height: 46vh;
+            overflow-y: auto;
+            padding: 16px 18px;
+        }
+
+        .tool-card {
+            padding: 12px;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            background: var(--surface-soft);
+            margin-bottom: 10px;
+        }
+
+        .tool-name {
+            margin-bottom: 8px;
+            color: var(--text);
+            font-weight: 800;
+        }
+
+        .tool-args {
+            display: grid;
+            gap: 6px;
+        }
+
+        .tool-arg {
+            display: grid;
+            grid-template-columns: 120px minmax(0, 1fr);
+            gap: 10px;
+            color: var(--muted-strong);
+            font-size: 13px;
+        }
+
+        .tool-arg-key {
+            color: var(--muted);
+            font-weight: 800;
+        }
+
+        .modal-actions {
+            display: flex;
+            justify-content: flex-end;
+            gap: 10px;
+            padding: 14px 18px;
+            border-top: 1px solid var(--border);
+            background: var(--surface);
+        }
+
+        .approval-btn {
+            min-width: 96px;
+            height: 40px;
+            padding: 0 14px;
+            border-radius: 8px;
+            font-weight: 800;
+            cursor: pointer;
+        }
+
+        .approve-btn {
+            color: #ffffff;
+            background: var(--green);
+        }
+
+        .reject-btn {
+            color: var(--rose);
+            background: var(--rose-soft);
+        }
+
+        .approval-btn:disabled {
+            opacity: 0.62;
+            cursor: not-allowed;
+        }
+
+        @media (max-width: 980px) {
+            .workspace {
+                width: min(100vw - 20px, 760px);
+                padding: 10px 0;
+            }
+
+            .topbar,
+            .panel-header {
+                align-items: flex-start;
+                flex-direction: column;
+            }
+
+            .topbar-meta {
+                justify-content: flex-start;
+            }
+
+            .layout {
+                grid-template-columns: 1fr;
+            }
+
+            .messages,
+            .log-list {
+                max-height: none;
+                min-height: 360px;
+            }
+        }
+
+        @media (max-width: 620px) {
+            .workspace {
+                width: 100%;
+                padding: 0;
+            }
+
+            .topbar,
+            .panel {
+                border-radius: 0;
+                border-left: 0;
+                border-right: 0;
+            }
+
+            .message-bubble {
+                max-width: calc(100vw - 92px);
+            }
+
+            .composer {
+                grid-template-columns: 1fr;
+            }
+
+            .send-btn {
+                width: 100%;
+            }
+
+            .tool-arg {
+                grid-template-columns: 1fr;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="workspace">
+        <header class="topbar">
+            <div class="brand">
+                <div class="brand-mark">CS</div>
+                <div class="brand-copy">
+                    <p class="eyebrow">Multi-Agent RAG Console</p>
+                    <h1>Customer Support Workspace</h1>
+                </div>
+            </div>
+            <div class="topbar-meta">
+                <span class="status-pill"><span class="status-dot"></span> Online</span>
+                <span class="status-pill">Session {{ session_id[:8] }}</span>
+                <span class="status-pill">Human approval enabled</span>
+            </div>
+        </header>
+
+        <main class="layout">
+            <section class="panel chat-panel" aria-label="Chat">
+                <div class="panel-header">
+                    <div class="panel-title">
+                        <div class="panel-symbol">AI</div>
+                        <div>
+                            <h2>Assistant Chat</h2>
+                            <p>Ask about flights, hotels, car rentals, excursions, orders, or policies.</p>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="chat-messages" class="messages">
+                    {% if chat_history %}
+                        {% for message in chat_history %}
+                        <div class="message-row user">
+                            <div class="avatar">You</div>
+                            <div class="message-bubble">
+                                <span class="message-label">You</span>
+                                {{ message.user_message | e | replace('\n', '<br>') | safe }}
+                            </div>
+                        </div>
+                        <div class="message-row assistant">
+                            <div class="avatar">AI</div>
+                            <div class="message-bubble">
+                                <span class="message-label">Assistant</span>
+                                {{ message.ai_response | e | replace('\n', '<br>') | safe }}
+                            </div>
+                        </div>
+                        {% endfor %}
+                    {% else %}
+                        <div class="empty-state" id="empty-state">
+                            <div class="empty-state-inner">
+                                <div class="empty-state-title">Ready for a support workflow</div>
+                                <p class="empty-state-text">
+                                    Try asking for New York hotels, a car rental booking, flight changes, or a trip recommendation.
+                                    Tool calls and approval steps will appear in the operation log.
+                                </p>
+                            </div>
+                        </div>
+                    {% endif %}
+                </div>
+
+                <div class="loading" id="loading-indicator">
+                    <div class="spinner"></div>
+                    <span>Processing request through the agent graph...</span>
+                </div>
+
+                <div class="composer">
+                    <div class="input-wrap">
+                        <input type="text" id="user-input" placeholder="Ask the assistant to search, book, update, or cancel..." autocomplete="off" />
+                    </div>
+                    <button id="send-btn" class="send-btn">Send</button>
+                </div>
+            </section>
+
+            <aside class="panel log-panel" aria-label="Operation log">
+                <div class="panel-header">
+                    <div class="panel-title">
+                        <div class="panel-symbol">Log</div>
+                        <div>
+                            <h2>Operation Log</h2>
+                            <p>Live view of user input, AI responses, tool calls, and approvals.</p>
+                        </div>
+                    </div>
+                    <button class="refresh-btn" type="button" onclick="clearOperationLog()">Refresh</button>
+                </div>
+                <div id="operation-log-content" class="log-list"></div>
+            </aside>
+        </main>
+    </div>
+
+    <div id="pending-action-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="pending-action-title">
+        <div class="modal-dialog">
+            <div class="modal-header">
+                <h3 id="pending-action-title">Sensitive Action Approval</h3>
+                <p>Review the pending tool call before it writes to the travel database.</p>
+            </div>
+            <div class="modal-body" id="pending-action-details"></div>
+            <div class="modal-actions">
+                <button class="approval-btn reject-btn" id="reject-btn" onclick="rejectAction()">Reject</button>
+                <button class="approval-btn approve-btn" id="approve-btn" onclick="approveAction()">Approve</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const chatMessages = document.getElementById('chat-messages');
+        const userInput = document.getElementById('user-input');
+        const sendBtn = document.getElementById('send-btn');
+        const pendingActionModal = document.getElementById('pending-action-modal');
+        const pendingActionDetails = document.getElementById('pending-action-details');
+        const loadingIndicator = document.getElementById('loading-indicator');
+        const operationLogContent = document.getElementById('operation-log-content');
+        const approveBtn = document.getElementById('approve-btn');
+        const rejectBtn = document.getElementById('reject-btn');
+
+        const logTypeLabels = {
+            user_input: 'User',
+            ai_response: 'AI',
+            tool_call: 'Tool',
+            tool_result: 'Result',
+            system_message: 'System',
+            error: 'Error'
+        };
+
+        function escapeHTML(value) {
+            return String(value ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#039;');
+        }
+
+        function formatMessage(value) {
+            return escapeHTML(value).replace(/\n/g, '<br>');
+        }
+
+        function removeEmptyState() {
+            const emptyState = document.getElementById('empty-state');
+            if (emptyState) {
+                emptyState.remove();
+            }
+        }
+
+        function addMessage(sender, message) {
+            removeEmptyState();
+
+            const isUser = sender === 'user';
+            const row = document.createElement('div');
+            row.className = `message-row ${isUser ? 'user' : 'assistant'}`;
+            row.innerHTML = `
+                <div class="avatar">${isUser ? 'You' : 'AI'}</div>
+                <div class="message-bubble">
+                    <span class="message-label">${isUser ? 'You' : 'Assistant'}</span>
+                    ${formatMessage(message)}
+                </div>
+            `;
+            chatMessages.appendChild(row);
+            chatMessages.scrollTop = chatMessages.scrollHeight;
+        }
+
+        async function sendMessage() {
+            const message = userInput.value.trim();
+            if (!message) return;
+
+            userInput.disabled = true;
+            sendBtn.disabled = true;
+            loadingIndicator.classList.add('is-visible');
+
+            try {
+                addMessage('user', message);
+                userInput.value = '';
+
+                const response = await fetch('/chat', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({ message })
+                });
+
+                const data = await response.json();
+
+                if (data.error) {
+                    addMessage('assistant', `Error: ${data.error}`);
+                } else {
+                    addMessage('assistant', data.response);
+                }
+            } catch (error) {
+                addMessage('assistant', 'An unexpected error occurred. Please try again later.');
+                console.error('Error:', error);
+            } finally {
+                userInput.disabled = false;
+                sendBtn.disabled = false;
+                loadingIndicator.classList.remove('is-visible');
+                userInput.focus();
+            }
+        }
+
+        function renderToolArgs(args) {
+            const entries = Object.entries(args || {});
+            if (!entries.length) {
+                return '<div class="tool-arg"><span class="tool-arg-key">Arguments</span><span>None</span></div>';
+            }
+
+            return entries.map(([key, value]) => {
+                const formattedValue = typeof value === 'object'
+                    ? JSON.stringify(value, null, 2)
+                    : value;
+                return `
+                    <div class="tool-arg">
+                        <span class="tool-arg-key">${escapeHTML(key)}</span>
+                        <span>${formatMessage(formattedValue)}</span>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function renderPendingAction(pendingAction) {
+            const toolCalls = pendingAction.tool_calls || [];
+            if (!toolCalls.length) {
+                pendingActionDetails.innerHTML = '<p>No pending tool call details were provided.</p>';
+                return;
+            }
+
+            pendingActionDetails.innerHTML = toolCalls.map(toolCall => `
+                <div class="tool-card">
+                    <div class="tool-name">${escapeHTML(toolCall.name)}</div>
+                    <div class="tool-args">${renderToolArgs(toolCall.args)}</div>
+                </div>
+            `).join('');
+        }
+
+        async function checkPendingAction() {
+            try {
+                const response = await fetch('/pending-action');
+                const data = await response.json();
+
+                if (data.pending_action) {
+                    renderPendingAction(data.pending_action);
+                    pendingActionModal.classList.add('is-visible');
+                }
+            } catch (error) {
+                console.error('Error checking pending action:', error);
+            }
+        }
+
+        function setApprovalBusy(isBusy) {
+            approveBtn.disabled = isBusy;
+            rejectBtn.disabled = isBusy;
+        }
+
+        async function approveAction() {
+            setApprovalBusy(true);
+            try {
+                const response = await fetch('/approve-action', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({ decision: 'approve' })
+                });
+
+                const data = await response.json();
+
+                if (data.error) {
+                    addMessage('assistant', `Error: ${data.error}`);
+                } else {
+                    addMessage('assistant', data.response);
+                }
+
+                pendingActionModal.classList.remove('is-visible');
+            } catch (error) {
+                console.error('Error approving action:', error);
+                addMessage('assistant', 'An unexpected error occurred while processing your approval.');
+            } finally {
+                setApprovalBusy(false);
+            }
+        }
+
+        async function rejectAction() {
+            setApprovalBusy(true);
+            try {
+                const response = await fetch('/reject-action', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({ decision: 'reject' })
+                });
+
+                const data = await response.json();
+
+                if (data.error) {
+                    addMessage('assistant', `Error: ${data.error}`);
+                } else {
+                    addMessage('assistant', data.response);
+                }
+
+                pendingActionModal.classList.remove('is-visible');
+            } catch (error) {
+                console.error('Error rejecting action:', error);
+                addMessage('assistant', 'An unexpected error occurred while processing your rejection.');
+            } finally {
+                setApprovalBusy(false);
+            }
+        }
+
+        function logTypeClass(type) {
+            return String(type || 'system_message').replace(/_/g, '-');
+        }
+
+        function logLabel(type) {
+            return logTypeLabels[type] || 'Log';
+        }
+
+        function formatTimestamp(timestamp) {
+            const date = new Date(timestamp);
+            if (Number.isNaN(date.getTime())) {
+                return '';
+            }
+            return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        }
+
+        async function fetchOperationLog() {
+            try {
+                const response = await fetch('/operation-log');
+                const data = await response.json();
+
+                if (data.error) {
+                    operationLogContent.innerHTML = `<div class="log-entry error"><div class="log-badge">Error</div><div class="log-body">${formatMessage(data.error)}</div></div>`;
+                } else {
+                    displayOperationLog(data.operation_log);
+                }
+            } catch (error) {
+                console.error('Error fetching operation log:', error);
+                operationLogContent.innerHTML = '<div class="log-entry error"><div class="log-badge">Error</div><div class="log-body">Error fetching operation log</div></div>';
+            }
+        }
+
+        function displayOperationLog(logEntries) {
+            if (!logEntries || logEntries.length === 0) {
+                operationLogContent.innerHTML = `
+                    <div class="empty-state">
+                        <div class="empty-state-inner">
+                            <div class="empty-state-title">No operations yet</div>
+                            <p class="empty-state-text">Tool calls, approvals, and graph messages will appear here.</p>
+                        </div>
+                    </div>
+                `;
+                return;
+            }
+
+            operationLogContent.innerHTML = logEntries.map(entry => {
+                const typeClass = logTypeClass(entry.type);
+                const timestamp = formatTimestamp(entry.timestamp);
+                return `
+                    <div class="log-entry ${typeClass}">
+                        <div class="log-badge">${escapeHTML(logLabel(entry.type))}</div>
+                        <div class="log-body">
+                            <div class="log-title">
+                                <span>${escapeHTML(entry.title || 'Operation')}</span>
+                                <span class="log-timestamp">${escapeHTML(timestamp)}</span>
+                            </div>
+                            <div class="log-content">${formatMessage(entry.content)}</div>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        async function clearOperationLog() {
+            await fetchOperationLog();
+        }
+
+        sendBtn.addEventListener('click', sendMessage);
+
+        userInput.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter') {
+                sendMessage();
+            }
+        });
+
+        let pendingActionRetryCount = 0;
+        const maxPendingActionRetries = 3;
+
+        async function checkPendingActionWithRetry() {
+            try {
+                await checkPendingAction();
+                pendingActionRetryCount = 0;
+            } catch (error) {
+                pendingActionRetryCount++;
+                console.error(`Error checking pending action (attempt ${pendingActionRetryCount}):`, error);
+
+                if (pendingActionRetryCount >= maxPendingActionRetries) {
+                    pendingActionRetryCount = 0;
+                }
+            }
+        }
+
+        let operationLogRetryCount = 0;
+        const maxOperationLogRetries = 3;
+
+        async function fetchOperationLogWithRetry() {
+            try {
+                await fetchOperationLog();
+                operationLogRetryCount = 0;
+            } catch (error) {
+                operationLogRetryCount++;
+                console.error(`Error fetching operation log (attempt ${operationLogRetryCount}):`, error);
+
+                if (operationLogRetryCount >= maxOperationLogRetries) {
+                    operationLogRetryCount = 0;
+                }
+            }
+        }
+
+        setInterval(checkPendingActionWithRetry, 5000);
+        setInterval(fetchOperationLogWithRetry, 10000);
+
+        fetchOperationLog();
+        chatMessages.scrollTop = chatMessages.scrollHeight;
+        userInput.focus();
+    </script>
+</body>
+</html>

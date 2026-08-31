@@ -1,0 +1,71 @@
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Environment files and local secrets
+.env
+.env.*
+!.env.example
+!.dev.env
+
+# Logs
+*.log
+logs/
+
+# Runtime user/session data
+user_data/
+web_app/user_data/
+
+# Local notes and design drafts
+/CHINA_EVALUATION_DATASET.md
+/EMBEDDING_SETUP.md
+/HITL_Plan_final.md
+/QWEN.md
+/simple_embedding_demo.md
+/simple_embedding_demo.py
+/system_flow_analysis.md
+/系统功能说明文档.md
+/系统功能说明文档-技术实现版.md
+/航班记录.md
+/面试问答README.md
+/customer_support_chat/README.md
+/vectorizer/README.md
+/web_app/README.md
+/web_app/WEB_APP_MODULE_ANALYSIS.md
+
+# SQLite runtime sidecar files
+*.db-journal
+*.db-shm
+*.db-wal
+*.sqlite-journal
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite3-journal
+*.sqlite3-shm
+*.sqlite3-wal
+
+# Duplicate local databases. The demo database used by the application is
+# customer_support_chat/data/travel2.sqlite.
+/database.db
+/travel.db
+/travel2.db
+
+# Local vector database/storage artifacts
+qdrant_storage/
+storage/
+
+# OS and editor files
+.DS_Store
+.vscode/
+.idea/
