@@ -88,7 +88,7 @@ flowchart TD
 ### 2. 安装
 
 ```bash
-git clone https://github.com/yukui9222/langgraph-multi-agent-travel-assistant.git mora
+git clone https://github.com/yukui9222/mora.git
 cd mora
 poetry install
 cp .env.example .env
