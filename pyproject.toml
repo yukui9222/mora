@@ -8,7 +8,11 @@ readme = "README.md"
 [tool.poetry.dependencies]
 python = "^3.12"
 langgraph = "^0.2.19"
+langgraph-checkpoint = "^2.1.1"
+redis = "^5.2.1"
+chromadb = "^1.0.0"
 python-dotenv = "^1.0.1"
+pyyaml = "^6.0"
 langchain-openai = "^0.1.23"
 ipython = "^8.27.0"
 ddgs = "^9.5.0"
@@ -30,9 +34,13 @@ reportlab = "^4.4.3"
 gohumanloop = "^0.0.9"
 
 [[tool.poetry.source]]
+# Keep the locked source name while using the official index endpoint.
 name = "tsinghua"
-url = "https://pypi.tuna.tsinghua.edu.cn/simple"
+url = "https://pypi.org/simple"
 priority = "primary"
+
+[tool.poetry.group.dev.dependencies]
+fakeredis = "^2.26.0"
 
 [build-system]
 requires = ["poetry-core"]

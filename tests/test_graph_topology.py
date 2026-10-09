@@ -4,8 +4,8 @@ import unittest
 
 
 class GraphTopologyTest(unittest.TestCase):
-    def test_guardrail_is_the_only_path_from_fetch_user_info_to_primary_assistant(self):
-        graph_path = Path(__file__).resolve().parents[1] / "customer_support_chat" / "app" / "graph.py"
+    def graph_edges(self, relative_path):
+        graph_path = Path(__file__).resolve().parents[1] / relative_path
         graph_ast = ast.parse(graph_path.read_text())
 
         edges = set()
@@ -19,12 +19,30 @@ class GraphTopologyTest(unittest.TestCase):
             if len(node.args) < 2:
                 continue
             source, target = node.args[:2]
-            if isinstance(source, ast.Constant) and isinstance(target, ast.Constant):
-                edges.add((source.value, target.value))
+            if isinstance(target, ast.Constant):
+                if isinstance(source, ast.Constant):
+                    edges.add((source.value, target.value))
+                elif isinstance(source, ast.Name) and source.id == "START":
+                    edges.add(("__start__", target.value))
+        return edges
 
-        self.assertIn(("fetch_user_info", "guardrail_check"), edges)
-        self.assertIn(("guardrail_check", "primary_assistant"), edges)
-        self.assertNotIn(("fetch_user_info", "primary_assistant"), edges)
+    def test_entry_runs_guardrail_without_preloading_flight_information(self):
+        edges = self.graph_edges("customer_support_chat/app/graph.py")
+        self.assertEqual(
+            {edge for edge in edges if edge[0] == "__start__"},
+            {("__start__", "guardrail_check")},
+        )
+        self.assertIn(("guardrail_check", "memory_recall"), edges)
+        self.assertIn(("memory_recall", "primary_assistant"), edges)
+        self.assertFalse(any("fetch_user_info" in edge for edge in edges))
+
+    def test_single_agent_baseline_also_queries_personal_flights_on_demand(self):
+        edges = self.graph_edges("evaluation/baselines/single_agent.py")
+        self.assertEqual(
+            {edge for edge in edges if edge[0] == "__start__"},
+            {("__start__", "assistant")},
+        )
+        self.assertFalse(any("fetch_user_info" in edge for edge in edges))
 
 
 if __name__ == "__main__":

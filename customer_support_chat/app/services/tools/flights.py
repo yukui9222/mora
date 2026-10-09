@@ -1,52 +1,12 @@
-from vectorizer.app.vectordb.vectordb import VectorDB
 from customer_support_chat.app.core.settings import get_settings
 from langchain_core.tools import tool
 from langchain_core.runnables import RunnableConfig
-from customer_support_chat.app.core.humanloop_manager import humanloop_adapter # Import the adapter
 import sqlite3
-from typing import Optional, Union, List, Dict
-from datetime import datetime, date
-import pytz
+from typing import Optional, List, Dict
+from customer_support_chat.app.services.business_sql import airport_code, connect_db, iso_date, result_limit
 
 settings = get_settings()
 db = settings.SQLITE_DB_PATH
-flights_vectordb = VectorDB(table_name="flights", collection_name="flights_collection")
-
-
-def _flight_chunk(flight: Dict) -> str:
-    return (
-        f"Flight {flight['flight_no']} from {flight['departure_airport']} to "
-        f"{flight['arrival_airport']} is scheduled to depart at "
-        f"{flight['scheduled_departure']} and arrive at "
-        f"{flight['scheduled_arrival']}. Its current status is "
-        f"{flight['status']}, with actual departure "
-        f"{flight['actual_departure']} and actual arrival "
-        f"{flight['actual_arrival']}. The aircraft code is "
-        f"{flight['aircraft_code']}."
-    )
-
-
-def _fetch_latest_flights(flight_ids: List[int]) -> Dict[int, Dict]:
-    if not flight_ids:
-        return {}
-
-    placeholders = ",".join("?" for _ in flight_ids)
-    conn = sqlite3.connect(db)
-    conn.row_factory = sqlite3.Row
-    cursor = conn.cursor()
-    cursor.execute(
-        f"""
-        SELECT flight_id, flight_no, departure_airport, arrival_airport,
-               scheduled_departure, scheduled_arrival, actual_departure,
-               actual_arrival, status, aircraft_code
-        FROM flights
-        WHERE flight_id IN ({placeholders})
-        """,
-        flight_ids,
-    )
-    rows = {row["flight_id"]: dict(row) for row in cursor.fetchall()}
-    conn.close()
-    return rows
 
 
 @tool
@@ -85,36 +45,55 @@ def fetch_user_flight_information(*, config: RunnableConfig) -> List[Dict]:
 
 @tool
 def search_flights(
-    query: str,
-    limit: int = 2,
+    departure_airport: Optional[str] = None,
+    arrival_airport: Optional[str] = None,
+    departure_date: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    flight_no: Optional[str] = None,
+    flight_id: Optional[int] = None,
+    status: Optional[str] = None,
+    limit: int = 10,
 ) -> List[Dict]:
-    """Search for flights based on a natural language query."""
-    search_results = flights_vectordb.search(query, limit=limit)
-    latest_flights = _fetch_latest_flights(
-        [result.payload["flight_id"] for result in search_results]
-    )
+    """Search live SQLite flights by structured filters, without vector retrieval.
 
-    flights = []
-    for result in search_results:
-        payload = result.payload
-        flight = latest_flights.get(payload["flight_id"])
-        if not flight:
-            continue
-        flights.append({
-            "flight_id": flight["flight_id"],
-            "flight_no": flight["flight_no"],
-            "departure_airport": flight["departure_airport"],
-            "arrival_airport": flight["arrival_airport"],
-            "scheduled_departure": flight["scheduled_departure"],
-            "scheduled_arrival": flight["scheduled_arrival"],
-            "status": flight["status"],
-            "aircraft_code": flight["aircraft_code"],
-            "actual_departure": flight["actual_departure"],
-            "actual_arrival": flight["actual_arrival"],
-            "chunk": _flight_chunk(flight),
-            "similarity": result.score,
-        })
-    return flights
+    Airports accept IATA codes or supported Chinese cities/airport names.
+    departure_date is an exact YYYY-MM-DD date; alternatively start_date and
+    end_date form an inclusive departure-date range. flight_no is exact.
+    Results are ordered by scheduled departure. This does not query my tickets.
+    """
+    result_limit(limit)
+    conditions, parameters = [], []
+    for field, value in (("departure_airport", departure_airport), ("arrival_airport", arrival_airport)):
+        if value is not None:
+            conditions.append(f"{field} = ?")
+            parameters.append(airport_code(value))
+    for field, value in (("flight_no", flight_no), ("flight_id", flight_id), ("status", status)):
+        if value is not None:
+            conditions.append(f"{field} = ?")
+            parameters.append(value.upper() if field == "flight_no" else value)
+    if departure_date and (start_date or end_date):
+        raise ValueError("Use departure_date or a date range, not both.")
+    if departure_date:
+        conditions.append("substr(scheduled_departure, 1, 10) = ?")
+        parameters.append(iso_date(departure_date))
+    if start_date:
+        start_date = iso_date(start_date)
+        conditions.append("substr(scheduled_departure, 1, 10) >= ?")
+        parameters.append(start_date)
+    if end_date:
+        end_date = iso_date(end_date)
+        conditions.append("substr(scheduled_departure, 1, 10) <= ?")
+        parameters.append(end_date)
+    if start_date and end_date and start_date > end_date:
+        raise ValueError("end_date must not be before start_date.")
+    where = " AND ".join(conditions) or "1 = 1"
+    with connect_db(db, readonly=True) as connection:
+        rows = connection.execute(
+            f"SELECT * FROM flights WHERE {where} ORDER BY scheduled_departure, flight_id LIMIT ?",
+            [*parameters, limit],
+        ).fetchall()
+        return [dict(row) for row in rows]
 
 @tool
 # @humanloop_adapter.require_approval(execute_on_reject=False)

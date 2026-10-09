@@ -1,192 +1,197 @@
-from vectorizer.app.vectordb.vectordb import VectorDB
-from customer_support_chat.app.core.settings import get_settings
+from typing import Dict, List, Optional
+
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
-from customer_support_chat.app.core.humanloop_manager import humanloop_adapter # Import the adapter
-import sqlite3
-from typing import Optional, Union, List, Dict
-from datetime import datetime, date
 
-settings = get_settings()
-db = settings.SQLITE_DB_PATH
-hotels_vectordb = VectorDB(table_name="hotels", collection_name="hotels_collection")
+from customer_support_chat.app.core.settings import get_settings
+from customer_support_chat.app.services.business_sql import (
+    connect_db, like_pattern, passenger_from_config, positive_rooms,
+    result_limit, stay_dates,
+)
+from customer_support_chat.app.services.hotel_inventory import available_rooms
 
-def _hotel_chunk(hotel: Dict) -> str:
-    booking_status = "booked" if hotel["booked"] else "not booked"
-    return (
-        f"Hotel {hotel['name']} located in {hotel['location']} is categorized as "
-        f"{hotel['price_tier']} tier. {hotel['description']} It currently has "
-        f"{hotel['room_capacity']} rooms "
-        f"remaining for booking. The check-in date is {hotel['checkin_date']} "
-        f"and the check-out date is {hotel['checkout_date']}. Currently, the booked "
-        f"status is: {booking_status}."
-    )
+db = get_settings().SQLITE_DB_PATH
 
-def _fetch_latest_hotels(hotel_ids: List[int]) -> Dict[int, Dict]:
-    if not hotel_ids:
-        return {}
-
-    placeholders = ",".join("?" for _ in hotel_ids)
-    conn = sqlite3.connect(db)
-    conn.row_factory = sqlite3.Row
-    cursor = conn.cursor()
-    cursor.execute(
-        f"""
-        SELECT id, name, location, price_tier, description, room_capacity,
-               checkin_date, checkout_date, booked
-        FROM hotels
-        WHERE id IN ({placeholders})
-        """,
-        hotel_ids,
-    )
-    rows = {row["id"]: dict(row) for row in cursor.fetchall()}
-    conn.close()
-    return rows
 
 @tool
 def search_hotels(
-    query: str,
-    limit: int = 2,
+    location: Optional[str] = None, name: Optional[str] = None,
+    price_tier: Optional[str] = None, hotel_id: Optional[int] = None,
+    checkin_date: Optional[str] = None, checkout_date: Optional[str] = None,
+    room_count: int = 1, limit: int = 10,
 ) -> List[Dict]:
-    """Search for hotels based on a natural language query."""
-    search_results = hotels_vectordb.search(query, limit=limit)
-    latest_hotels = _fetch_latest_hotels([result.payload["id"] for result in search_results])
+    """Query live SQLite hotels by structured filters. Dates use YYYY-MM-DD.
 
-    hotels = []
-    for result in search_results:
-        payload = result.payload
-        hotel = latest_hotels.get(payload["id"])
-        if not hotel:
-            continue
-        hotels.append({
-            "id": hotel["id"],
-            "name": hotel["name"],
-            "location": hotel["location"],
-            "price_tier": hotel["price_tier"],
-            "description": hotel["description"],
-            "room_capacity": hotel["room_capacity"],
-            "checkin_date": hotel["checkin_date"],
-            "checkout_date": hotel["checkout_date"],
-            "booked": hotel["booked"],
-            "chunk": _hotel_chunk(hotel),
-            "similarity": result.score,
-        })
-    return hotels
+    price_tier: Budget, Mid-tier or Luxury. With both dates, return only hotels
+    with enough rooms on EVERY night; available_rooms is the minimum free rooms
+    over that stay. Without dates, return catalog/total capacity only, never
+    claim date-specific availability. room_capacity is total hotel rooms.
+    """
+    result_limit(limit)
+    positive_rooms(room_count)
+    if bool(checkin_date) != bool(checkout_date):
+        raise ValueError("Provide both checkin_date and checkout_date.")
+    parameters, conditions = [], []
+    for field, value in (("location", location), ("name", name)):
+        if value is not None:
+            conditions.append(f"h.{field} LIKE ? ESCAPE '\\'")
+            parameters.append(like_pattern(value))
+    if price_tier is not None:
+        if price_tier not in {"Budget", "Mid-tier", "Luxury"}:
+            raise ValueError("Unknown price_tier; use Budget, Mid-tier or Luxury.")
+        conditions.append("h.price_tier = ?")
+        parameters.append(price_tier)
+    if hotel_id is not None:
+        conditions.append("h.id = ?")
+        parameters.append(hotel_id)
 
-@tool
-# @humanloop_adapter.require_approval(execute_on_reject=False)
-async def book_hotel(hotel_id: int, approval_result=None) -> str:
-    """Book one room at a hotel and decrement its remaining-room inventory."""
-    # If approval is rejected, this function body won't execute.
-    # If approval is granted, approval_result will contain the approval details.
-    
-    conn = sqlite3.connect(db)
-    cursor = conn.cursor()
-
-    cursor.execute(
+    cte, join, availability = "", "", "NULL"
+    if checkin_date:
+        checkin_date, checkout_date = stay_dates(checkin_date, checkout_date)
+        # Compute nightly occupancy before LIMIT, including checkout boundaries.
+        cte = """WITH RECURSIVE nights(day) AS (
+            SELECT ? UNION ALL SELECT date(day, '+1 day') FROM nights
+            WHERE date(day, '+1 day') < ?
+        ), nightly AS (
+            SELECT h.id, n.day, COALESCE(SUM(b.room_count), 0) AS occupied
+            FROM hotels h CROSS JOIN nights n
+            LEFT JOIN hotel_bookings b ON b.hotel_id = h.id
+              AND b.status = 'confirmed' AND b.checkin_date <= n.day
+              AND b.checkout_date > n.day
+            GROUP BY h.id, n.day
+        ), peak AS (SELECT id, MAX(occupied) AS occupied FROM nightly GROUP BY id)
         """
-        UPDATE hotels
-        SET booked = 1, room_capacity = room_capacity - 1
-        WHERE id = ? AND booked = 0 AND room_capacity > 0
-        """,
-        (hotel_id,),
-    )
-    updated = cursor.rowcount
-    conn.commit()
+        join = "LEFT JOIN peak p ON p.id = h.id"
+        availability = "h.room_capacity - COALESCE(p.occupied, 0)"
+        conditions.append(f"{availability} >= ?")
+        parameters = [checkin_date, checkout_date, *parameters, room_count]
+    where = " AND ".join(conditions) or "1 = 1"
+    sql = f"""{cte} SELECT h.id, h.name, h.location, h.price_tier,
+        h.description, h.room_capacity, {availability} AS available_rooms
+        FROM hotels h {join} WHERE {where}
+        ORDER BY CASE h.price_tier WHEN 'Budget' THEN 1 WHEN 'Mid-tier' THEN 2 ELSE 3 END,
+                 h.id LIMIT ?"""
+    with connect_db(db, readonly=True) as connection:
+        return [dict(row) for row in connection.execute(sql, [*parameters, limit])]
 
-    if updated > 0:
-        conn.close()
-        return f"Hotel {hotel_id} successfully booked. One room was deducted from the remaining inventory."
-
-    cursor.execute("SELECT booked, room_capacity FROM hotels WHERE id = ?", (hotel_id,))
-    hotel = cursor.fetchone()
-    conn.close()
-    if not hotel:
-        return f"No hotel found with ID {hotel_id}."
-    if hotel[1] <= 0:
-        return f"Hotel {hotel_id} has no rooms remaining."
-    return f"Hotel {hotel_id} is already booked."
 
 @tool
-# @humanloop_adapter.require_approval(execute_on_reject=False)
-async def update_hotel(
-    hotel_id: int,
-    checkin_date: Optional[Union[datetime, date]] = None,
-    checkout_date: Optional[Union[datetime, date]] = None,
-    approval_result=None
+def fetch_user_hotel_bookings(
+    hotel_id: Optional[int] = None, status: Optional[str] = "confirmed",
+    limit: int = 20, *, config: RunnableConfig,
+) -> List[Dict]:
+    """Fetch the CURRENT user's hotel reservations, including their booking_id.
+
+    Use for 'my bookings', modifications and cancellations. status can be
+    confirmed, cancelled, or null for both. Identity comes from session config.
+    Listing the user's reservations requires no name, email, booking ID, hotel
+    name or stay dates from the user. Omit hotel_id to list their reservations.
+    """
+    passenger_id = passenger_from_config(config)
+    result_limit(limit)
+    conditions, parameters = ["b.passenger_id = ?"], [passenger_id]
+    if hotel_id is not None:
+        conditions.append("b.hotel_id = ?")
+        parameters.append(hotel_id)
+    if status is not None:
+        if status not in {"confirmed", "cancelled"}:
+            raise ValueError("Unknown booking status.")
+        conditions.append("b.status = ?")
+        parameters.append(status)
+    with connect_db(db, readonly=True) as connection:
+        rows = connection.execute(
+            f"""SELECT b.*, h.name, h.location FROM hotel_bookings b
+                JOIN hotels h ON h.id = b.hotel_id
+                WHERE {' AND '.join(conditions)} ORDER BY b.booking_id DESC LIMIT ?""",
+            [*parameters, limit],
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+
+@tool
+async def book_hotel(
+    hotel_id: int, checkin_date: str, checkout_date: str,
+    room_count: int = 1, *, config: RunnableConfig, approval_result=None,
 ) -> str:
-    """Update a hotel's check-in and check-out dates by its ID and mark it as booked."""
-    # If approval is rejected, this function body won't execute.
-    # If approval is granted, approval_result will contain the approval details.
-    
-    conn = sqlite3.connect(db)
-    cursor = conn.cursor()
+    """Create a user-owned reservation, returning booking_id. Dates: YYYY-MM-DD.
 
-    # Creating a booking through this tool deducts one room; changing the dates
-    # of an existing booking must not deduct a second room.
-    cursor.execute(
-        """
-        UPDATE hotels
-        SET room_capacity = CASE
-                WHEN booked = 0 THEN room_capacity - 1
-                ELSE room_capacity
-            END,
-            booked = 1
-        WHERE id = ? AND (booked = 1 OR room_capacity > 0)
-        """,
-        (hotel_id,),
-    )
-    updated = cursor.rowcount
-
-    if updated > 0:
-        if checkin_date:
-            cursor.execute(
-                "UPDATE hotels SET checkin_date = ? WHERE id = ?",
-                (checkin_date.strftime('%Y-%m-%d'), hotel_id),
+    Multiple users may book the same hotel if capacity permits. Require explicit
+    stay dates. Total hotel capacity never changes when booking or cancelling.
+    """
+    passenger_id = passenger_from_config(config)
+    checkin_date, checkout_date = stay_dates(checkin_date, checkout_date)
+    positive_rooms(room_count)
+    with connect_db(db) as connection:
+        with connection:
+            # Serialize capacity check and insert across concurrent writers.
+            connection.execute("BEGIN IMMEDIATE")
+            remaining = available_rooms(connection, hotel_id, checkin_date, checkout_date)
+            if remaining < room_count:
+                return f"Hotel {hotel_id} has only {remaining} rooms available for the requested stay."
+            cursor = connection.execute(
+                """INSERT INTO hotel_bookings
+                   (hotel_id, passenger_id, checkin_date, checkout_date, room_count, status)
+                   VALUES (?, ?, ?, ?, ?, 'confirmed')""",
+                (hotel_id, passenger_id, checkin_date, checkout_date, room_count),
             )
-        if checkout_date:
-            cursor.execute(
-                "UPDATE hotels SET checkout_date = ? WHERE id = ?",
-                (checkout_date.strftime('%Y-%m-%d'), hotel_id),
-            )
-        conn.commit()
-        conn.close()
-        return f"Hotel {hotel_id} successfully updated and booked."
+            return f"Hotel {hotel_id} successfully booked. Booking ID: {cursor.lastrowid}."
 
-    cursor.execute("SELECT room_capacity FROM hotels WHERE id = ?", (hotel_id,))
-    hotel = cursor.fetchone()
-    conn.close()
-    if not hotel:
-        return f"No hotel found with ID {hotel_id}."
-    return f"Hotel {hotel_id} has no rooms remaining."
 
 @tool
-# @humanloop_adapter.require_approval(execute_on_reject=False)
-async def cancel_hotel(hotel_id: int, approval_result=None) -> str:
-    """Cancel a hotel booking and restore one room to remaining inventory."""
-    # If approval is rejected, this function body won't execute.
-    # If approval is granted, approval_result will contain the approval details.
-    
-    conn = sqlite3.connect(db)
-    cursor = conn.cursor()
+async def update_hotel(
+    booking_id: int, checkin_date: Optional[str] = None,
+    checkout_date: Optional[str] = None, room_count: Optional[int] = None,
+    *, config: RunnableConfig, approval_result=None,
+) -> str:
+    """Modify the CURRENT user's confirmed reservation by booking_id, not hotel_id.
 
-    cursor.execute(
-        """
-        UPDATE hotels
-        SET booked = 0, room_capacity = room_capacity + 1
-        WHERE id = ? AND booked = 1 AND room_capacity < 15
-        """,
-        (hotel_id,),
-    )
-    updated = cursor.rowcount
-    conn.commit()
+    Omitted fields retain old values. Validate new capacity excluding this
+    reservation's old occupancy. Never creates a booking.
+    """
+    passenger_id = passenger_from_config(config)
+    with connect_db(db) as connection:
+        with connection:
+            connection.execute("BEGIN IMMEDIATE")
+            booking = connection.execute(
+                "SELECT * FROM hotel_bookings WHERE booking_id = ? AND passenger_id = ?",
+                (booking_id, passenger_id),
+            ).fetchone()
+            if booking is None or booking["status"] != "confirmed":
+                return f"No active booking {booking_id} found for the current user."
+            start, end = stay_dates(
+                checkin_date if checkin_date is not None else booking["checkin_date"],
+                checkout_date if checkout_date is not None else booking["checkout_date"],
+            )
+            rooms = positive_rooms(room_count if room_count is not None else booking["room_count"])
+            remaining = available_rooms(
+                connection, booking["hotel_id"], start, end, exclude_booking=booking_id,
+            )
+            if remaining < rooms:
+                return f"Only {remaining} rooms are available for the requested change; booking unchanged."
+            connection.execute(
+                """UPDATE hotel_bookings SET checkin_date = ?, checkout_date = ?, room_count = ?
+                   WHERE booking_id = ? AND passenger_id = ? AND status = 'confirmed'""",
+                (start, end, rooms, booking_id, passenger_id),
+            )
+            return f"Hotel booking {booking_id} successfully updated."
 
-    if updated > 0:
-        conn.close()
-        return f"Hotel {hotel_id} successfully cancelled. One room was restored to the remaining inventory."
 
-    cursor.execute("SELECT booked FROM hotels WHERE id = ?", (hotel_id,))
-    hotel = cursor.fetchone()
-    conn.close()
-    if not hotel:
-        return f"No hotel found with ID {hotel_id}."
-    return f"Hotel {hotel_id} has no active booking to cancel."
+@tool
+async def cancel_hotel(
+    booking_id: int, *, config: RunnableConfig, approval_result=None,
+) -> str:
+    """Cancel the CURRENT user's reservation by booking_id; retains history.
+
+    Cancellation releases only this booking's room nights and is idempotent.
+    """
+    passenger_id = passenger_from_config(config)
+    with connect_db(db) as connection:
+        with connection:
+            cursor = connection.execute(
+                """UPDATE hotel_bookings SET status = 'cancelled'
+                   WHERE booking_id = ? AND passenger_id = ? AND status = 'confirmed'""",
+                (booking_id, passenger_id),
+            )
+            if cursor.rowcount:
+                return f"Hotel booking {booking_id} successfully cancelled."
+            return f"No active booking {booking_id} found for the current user."

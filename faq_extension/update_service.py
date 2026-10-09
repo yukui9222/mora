@@ -10,7 +10,7 @@ from .document_parser import parse_document
 from .data_source import DataSourceManager
 # 导入向量数据库模块
 from customer_support_chat.app.services.vectordb.vectordb import VectorDB
-from customer_support_chat.app.services.vectordb.chunkenizer import recursive_character_splitting
+from vectorizer.app.vectordb.faq_index import build_faq_parent_child_documents
 
 
 class FAQUpdateService:
@@ -141,27 +141,38 @@ class FAQUpdateService:
             content (str): 文件内容
         """
         try:
-            # 1. 将内容分块
-            chunks = recursive_character_splitting(content)
-            print(f"将内容分块为 {len(chunks)} 个片段")
+            # 与主向量化流程使用相同的父子 schema，避免定时更新写入无法被
+            # FAQ 混合检索识别的旧式向量。
+            documents = build_faq_parent_child_documents([(file_path, content)])
+            print(f"将内容构建为 {len(documents)} 个 FAQ 子文档")
+
+            # 文件修改后先删除该 source 的旧 children，防止已删除的段落残留。
+            self.faq_vectordb.delete_vectors_by_source(file_path)
             
-            # 2. 为每个块生成嵌入向量并存储到向量数据库
-            for i, chunk in enumerate(chunks):
+            for document in documents:
                 try:
-                    # 生成嵌入向量
-                    embedding = self.faq_vectordb.generate_embedding(chunk)
+                    embedding = self.faq_vectordb.generate_embedding(
+                        document["content"]
+                    )
+                    metadata = {
+                        key: value
+                        for key, value in document.items()
+                        if key not in {"id", "content"}
+                    }
                     
-                    # 存储到向量数据库
-                    # 使用文件路径作为文档ID和URL
                     self.faq_vectordb.upsert_vector(
-                        doc_id=file_path,
-                        chunk_text=chunk,
+                        doc_id=document["parent_id"],
+                        chunk_text=document["content"],
                         embedding=embedding,
                         url=file_path,
-                        chunk_index=i
+                        chunk_index=document["child_index"],
+                        metadata=metadata,
+                        point_id=document["id"],
                     )
                 except Exception as e:
-                    print(f"处理块 {i} 时出错: {str(e)}")
+                    print(
+                        f"处理子文档 {document['id']} 时出错: {str(e)}"
+                    )
                     continue
             
             print(f"成功更新索引: {file_path}")

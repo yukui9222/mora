@@ -14,39 +14,24 @@ def search_faq(
     query: str,
     limit: int = 2,
 ) -> List[Dict]:
-    """Search for FAQ entries based on a natural language query."""
-    search_results = faq_vectordb.search(query, limit=limit)
+    """Hybrid-search FAQ children and return their full parent contexts."""
+    search_results = faq_vectordb.search_faq_hybrid(query, limit=limit)
 
     faq_entries = []
     for result in search_results:
         payload = result.payload
         content = payload.get("content", "")
-        
-        # Try to parse Q&A from content if it follows the numbered Q&A format
-        question = "General FAQ Information"
-        answer = content
-        category = "FAQ"
-        
-        # Look for numbered question pattern (e.g., "1. Can I receive...")
-        import re
-        question_match = re.search(r'^\d+\. (.+?)(?=\n|$)', content, re.MULTILINE)
-        if question_match:
-            question = question_match.group(1).strip()
-            # Extract answer (everything after the question)
-            answer_start = content.find(question) + len(question)
-            answer = content[answer_start:].strip()
-        elif content.startswith('##'):
-            # Handle section headers
-            lines = content.split('\n', 1)
-            question = lines[0].replace('##', '').strip()
-            answer = lines[1] if len(lines) > 1 else "See section content for details."
-        
+
         faq_entries.append({
-            "question": question,
-            "answer": answer,
-            "category": category,
+            "question": payload.get("title", "General FAQ Information"),
+            "answer": content,
+            "category": "FAQ / Policy",
             "chunk": content,
             "similarity": result.score,
+            "source": payload.get("source"),
+            "parent_id": payload.get("parent_id"),
+            "matched_child": payload.get("matched_child_content", ""),
+            "retrieval": payload.get("retrieval", {}),
         })
     return faq_entries
 

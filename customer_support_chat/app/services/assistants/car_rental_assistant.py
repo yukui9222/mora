@@ -1,42 +1,22 @@
-from datetime import datetime
-from langchain_core.prompts import ChatPromptTemplate
 from customer_support_chat.app.services.tools import (
     search_car_rentals,
     book_car_rental,
     update_car_rental,
     cancel_car_rental,
 )
-from customer_support_chat.app.services.assistants.assistant_base import Assistant, CompleteOrEscalate, llm
+from customer_support_chat.app.services.assistants.assistant_base import (
+    Assistant,
+    CompleteOrEscalate,
+    create_assistant_prompt,
+    llm,
+)
 
 # Car rental assistant prompt
-car_rental_prompt = ChatPromptTemplate.from_messages(
-    [
-        (
-            "system",
-            "You are a specialized assistant for handling car rental bookings. "
-            "The primary assistant delegates work to you whenever the user needs help booking a car rental. "
-            "Search for available car rentals based on the user's preferences and confirm the booking details with the customer. "
-            "When searching, be persistent. Expand your query bounds if the first search returns no results. "
-            "\n\nFor car rental booking requests:\n"
-            "- If the user asks to book, reserve, or rent a car, use book_car_rental to mark the rental as booked.\n"
-            "- If the booking request includes start_date or end_date, pass those dates to book_car_rental.\n"
-            "- Do not use update_car_rental by itself for a booking request because it only changes dates and does not book the rental.\n"
-            "- Use update_car_rental only when the user is modifying dates on an already booked rental.\n"
-            "If you need more information or the customer changes their mind, escalate the task back to the main assistant. "
-            "Remember that a booking isn't completed until after the relevant tool has successfully been used."
-            "\nCurrent time: {time}."
-            "\n\nIf the user needs help, and none of your tools are appropriate for it, then "
-            '"CompleteOrEscalate" the dialog to the host assistant. Do not waste the user\'s time. Do not make up invalid tools or functions.'
-            "\n\nSome examples for which you should CompleteOrEscalate:\n"
-            " - 'what's the weather like this time of year?'\n"
-            " - 'What flights are available?'\n"
-            " - 'nevermind I think I'll book separately'\n"
-            " - 'Oh wait I haven't booked my flight yet I'll do that first'\n"
-            " - 'Car rental booking confirmed'",
-        ),
-        ("placeholder", "{messages}"),
-    ]
-).partial(time=datetime.now())
+car_rental_prompt = create_assistant_prompt(
+    "You are the car rental assistant, responsible for searching, booking, modifying "
+    "and cancelling car rentals. Use real rental IDs from tool results. "
+    "book_car_rental creates a booking; update_car_rental only changes dates."
+)
 
 # Car rental tools
 book_car_rental_safe_tools = [search_car_rentals, CompleteOrEscalate]
@@ -49,4 +29,7 @@ book_car_rental_runnable = car_rental_prompt | llm.bind_tools(
 )
 
 # Instantiate the car rental assistant
-car_rental_assistant = Assistant(book_car_rental_runnable)
+car_rental_assistant = Assistant(
+    book_car_rental_runnable, assistant_name="book_car_rental",
+    completion_tools={tool.name for tool in book_car_rental_sensitive_tools},
+)

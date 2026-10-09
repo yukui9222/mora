@@ -273,7 +273,7 @@ def populate_sample_data(cursor):
     """, boarding_passes_data)
     
     # Three fictional hotels per city cover budget, mid-tier and luxury queries.
-    # room_capacity is the initial number of rooms remaining for booking.
+    # room_capacity is total physical rooms; bookings consume room nights.
     hotel_catalog = [
         ("北京中轴雅居酒店", "北京", "Budget", 10),
         ("北京燕云商务酒店", "北京", "Mid-tier", 12),
@@ -300,28 +300,13 @@ def populate_sample_data(cursor):
         ("重庆两江商务酒店", "重庆", "Mid-tier", 12),
         ("重庆云崖华庭酒店", "重庆", "Luxury", 14),
     ]
-    hotels_data = []
-    for index, (name, location, price_tier, room_capacity) in enumerate(hotel_catalog):
-        checkin_date = (base_date + timedelta(days=index % 7)).strftime("%Y-%m-%d")
-        checkout_date = (base_date + timedelta(days=index % 7 + 2)).strftime("%Y-%m-%d")
-        hotels_data.append(
-            (
-                name,
-                location,
-                price_tier,
-                HOTEL_DESCRIPTIONS[name],
-                room_capacity,
-                checkin_date,
-                checkout_date,
-                0,
-            )
-        )
-    
+    hotels_data = [
+        (name, location, tier, HOTEL_DESCRIPTIONS[name], capacity)
+        for name, location, tier, capacity in hotel_catalog
+    ]
     cursor.executemany("""
-        INSERT INTO hotels
-            (name, location, price_tier, description, room_capacity,
-             checkin_date, checkout_date, booked)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO hotels (name, location, price_tier, description, room_capacity)
+        VALUES (?, ?, ?, ?, ?)
     """, hotels_data)
 
     # Keep the auxiliary car-rental domain aligned with the same Chinese cities.

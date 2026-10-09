@@ -63,9 +63,15 @@ web_app/user_data/
 
 # Local vector database/storage artifacts
 qdrant_storage/
+chroma_memory/
 storage/
 
 # OS and editor files
 .DS_Store
 .vscode/
 .idea/
+# Generated automated-evaluation reports
+evaluation/reports/
+
+# Backups created by non-destructive hotel schema migration
+*.hotel-backup-*

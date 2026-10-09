@@ -6,11 +6,9 @@ settings = get_settings()
 
 def create_collections():
     # Define all available collections
-    # FAQ collection works with external data, others require SQLite database
+    # FAQ uses local static documents; the other collections require SQLite.
     collections = [
-        ("faq", "faq_collection"),                 # Uses external FAQ data from web - always works
-        ("flights", "flights_collection"),         # Requires SQLite DB with flights table
-        ("hotels", "hotels_collection"),           # Requires SQLite DB with hotels table  
+        ("faq", "faq_collection"),                 # Local FAQ/policy parent-child index
         ("car_rentals", "car_rentals_collection"), # Requires SQLite DB with car_rentals table
         ("trip_recommendations", "excursions_collection")    # Requires SQLite DB with trip_recommendations table
     ]
@@ -80,5 +78,5 @@ def create_collections():
 
 if __name__ == "__main__":
     create_collections()
-    logger.info(f"\n🚀 Note: To populate other collections (flights, hotels, car_rentals, excursions), "
+    logger.info(f"\n🚀 Note: To populate other collections (car_rentals, excursions), "
                f"ensure the SQLite database at {settings.SQLITE_DB_PATH} contains the required tables with data.")

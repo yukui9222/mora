@@ -1,0 +1,32 @@
+{"id":"rag_cn_001","query":"北京第一次去，想看明清皇家宫殿和中轴线建筑，推荐哪里？","gold":[{"source":"faq_documents/china_city_attractions.md","title":"故宫博物院"}],"tags":["zh","attraction","_seed"]}
+{"id":"rag_cn_002","query":"北京适合登高徒步、看长城敌楼的景点是哪一个？","gold":[{"source":"faq_documents/china_city_attractions.md","title":"八达岭长城"}],"tags":["zh","attraction","_seed"]}
+{"id":"rag_cn_003","query":"我想在北京逛以昆明湖和万寿山为主体的皇家园林","gold":[{"source":"faq_documents/china_city_attractions.md","title":"颐和园"}],"tags":["zh","attraction","_seed"]}
+{"id":"rag_cn_004","query":"上海哪里能沿黄浦江散步，同时拍历史建筑和浦东夜景？","gold":[{"source":"faq_documents/china_city_attractions.md","title":"外滩"}],"tags":["zh","attraction","_seed"]}
+{"id":"rag_cn_005","query":"上海适合亲子玩一整天、有巡游和夜间演出的主题乐园","gold":[{"source":"faq_documents/china_city_attractions.md","title":"上海迪士尼度假区"}],"tags":["zh","attraction","_seed"]}
+{"id":"rag_cn_006","query":"上海老城厢附近有没有江南园林和传统街区可以一起游览？","gold":[{"source":"faq_documents/china_city_attractions.md","title":"豫园"}],"tags":["zh","attraction","_seed"]}
+{"id":"rag_cn_007","query":"广州想登高俯瞰珠江新城和城市夜景，去哪个地标？","gold":[{"source":"faq_documents/china_city_attractions.md","title":"广州塔"}],"tags":["zh","attraction","_seed"]}
+{"id":"rag_cn_008","query":"广州哪里适合看岭南祠堂建筑、木雕石雕和陶塑？","gold":[{"source":"faq_documents/china_city_attractions.md","title":"陈家祠"}],"tags":["zh","attraction","_seed"]}
+{"id":"rag_cn_009","query":"广州亲子家庭想看野生动物并玩主题乐园，推荐什么地方？","gold":[{"source":"faq_documents/china_city_attractions.md","title":"长隆旅游度假区"}],"tags":["zh","attraction","_seed"]}
+{"id":"rag_cn_010","query":"深圳能一次看到很多世界著名建筑缩景的主题公园","gold":[{"source":"faq_documents/china_city_attractions.md","title":"世界之窗"}],"tags":["zh","attraction","_seed"]}
+{"id":"rag_cn_011","query":"深圳适合滨海骑行、观鸟和看日落的免费公园","gold":[{"source":"faq_documents/china_city_attractions.md","title":"深圳湾公园"}],"tags":["zh","attraction","_seed"]}
+{"id":"rag_cn_012","query":"深圳想看温室、苏铁和珍稀植物，还能轻徒步，去哪里？","gold":[{"source":"faq_documents/china_city_attractions.md","title":"仙湖植物园"}],"tags":["zh","attraction","_seed"]}
+{"id":"rag_cn_013","query":"成都带孩子看大熊猫并了解科研繁育，推荐哪个景点？","gold":[{"source":"faq_documents/china_city_attractions.md","title":"成都大熊猫繁育研究基地"}],"tags":["zh","attraction","_seed"]}
+{"id":"rag_cn_014","query":"成都哪里能了解刘备诸葛亮和蜀汉三国文化？","gold":[{"source":"faq_documents/china_city_attractions.md","title":"武侯祠博物馆"}],"tags":["zh","attraction","_seed"]}
+{"id":"rag_cn_015","query":"想看鱼嘴、飞沙堰、宝瓶口组成的古代水利工程","gold":[{"source":"faq_documents/china_city_attractions.md","title":"都江堰景区"}],"tags":["zh","attraction","_seed"]}
+{"id":"rag_cn_016","query":"西安想看秦代军阵、陶俑和铜车马，应该去哪？","gold":[{"source":"faq_documents/china_city_attractions.md","title":"秦始皇帝陵博物院（兵马俑）"}],"tags":["zh","attraction","_seed"]}
+{"id":"rag_cn_017","query":"西安哪里可以在保存完整的明代城防体系上骑行？","gold":[{"source":"faq_documents/china_city_attractions.md","title":"西安城墙"}],"tags":["zh","attraction","_seed"]}
+{"id":"rag_cn_018","query":"西安想安排唐文化、佛塔和夜间演艺结合的半日游","gold":[{"source":"faq_documents/china_city_attractions.md","title":"大雁塔与大唐芙蓉园片区"}],"tags":["zh","attraction","_seed"]}
+{"id":"rag_cn_019","query":"杭州第一次旅行，想走断桥白堤苏堤并看湖景","gold":[{"source":"faq_documents/china_city_attractions.md","title":"西湖景区"}],"tags":["zh","attraction","_seed"]}
+{"id":"rag_cn_020","query":"杭州想去古寺礼佛，也想看飞来峰石刻，推荐哪里？","gold":[{"source":"faq_documents/china_city_attractions.md","title":"灵隐寺与飞来峰"}],"tags":["zh","attraction","_seed"]}
+{"id":"rag_cn_021","query":"杭州适合坐船观察湿地生态、芦苇和水鸟的地方","gold":[{"source":"faq_documents/china_city_attractions.md","title":"西溪国家湿地公园"}],"tags":["zh","attraction","_seed"]}
+{"id":"rag_cn_022","query":"重庆想看依山而建的吊脚楼夜景和嘉陵江，去哪儿？","gold":[{"source":"faq_documents/china_city_attractions.md","title":"洪崖洞"}],"tags":["zh","attraction","_seed"]}
+{"id":"rag_cn_023","query":"重庆亲子游想看大熊猫和其他动物，推荐哪个公园？","gold":[{"source":"faq_documents/china_city_attractions.md","title":"重庆动物园"}],"tags":["zh","attraction","_seed"]}
+{"id":"rag_cn_024","query":"重庆周边想看天生三桥、喀斯特峡谷和地貌景观","gold":[{"source":"faq_documents/china_city_attractions.md","title":"武隆喀斯特旅游区"}],"tags":["zh","attraction","_seed"]}
+{"id":"rag_en_001","query":"Do I need to reconfirm my SWISS flight?","gold":[{"source":"faq_documents/swiss_faq.md","title":"Invoice Questions","contains_all":["reconfirmation of SWISS flights is not required"]}],"tags":["en","policy","_seed"]}
+{"id":"rag_en_002","query":"How late can I rebook online when departing from a Swiss airport?","gold":[{"source":"faq_documents/swiss_faq.md","title":"Booking and Cancellation","contains_all":["three hours before departure"]}],"tags":["en","policy","_seed"]}
+{"id":"rag_en_003","query":"How can I book for more than nine passengers?","gold":[{"source":"faq_documents/swiss_faq.md","title":"Booking Platform","contains_all":["group booking form"]}],"tags":["en","policy","_seed"]}
+{"id":"rag_en_004","query":"Can an e-ticket confirmation be used as an invoice for tax reimbursement?","gold":[{"source":"faq_documents/swiss_faq.md","title":"Ordering an invoice","contains_all":["submission of a tax return"]}],"tags":["en","policy","_seed"]}
+{"id":"rag_en_005","query":"Where is the American Express card security number?","gold":[{"source":"faq_documents/swiss_faq.md","title":"Credit Cards","contains_all":["4 digit number","front of the card"]}],"tags":["en","policy","_seed"]}
+{"id":"rag_en_006","query":"How does 3-D Secure authentication work for an online card payment?","gold":[{"source":"faq_documents/swiss_faq.md","title":"Card Security","contains_all":["3-D Secure authentication","bank's website"]}],"tags":["en","policy","_seed"]}
+{"id":"rag_en_007","query":"Who is eligible to pay a SWISS flight by invoice?","gold":[{"source":"faq_documents/swiss_faq.md","title":"Pay per invoice","contains_all":["over 18 years old","resident of Switzerland"]}],"tags":["en","policy","_seed"]}
+{"id":"rag_en_008","query":"How many extra baggage items can I buy through swiss.com?","gold":[{"source":"faq_documents/swiss_faq.md","title":"Frequently asked questions: European fare concept","contains_all":["maximum of two additional items of baggage"]}],"tags":["en","policy","_seed"]}

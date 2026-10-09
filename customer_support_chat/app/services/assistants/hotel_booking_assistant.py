@@ -1,60 +1,45 @@
-from datetime import datetime
-from langchain_core.prompts import ChatPromptTemplate
 from customer_support_chat.app.services.tools import (
     search_hotels,
+    fetch_user_hotel_bookings,
+    query_business_sql,
     book_hotel,
     update_hotel,
     cancel_hotel,
 )
-from customer_support_chat.app.services.assistants.assistant_base import Assistant, CompleteOrEscalate, llm
+from customer_support_chat.app.services.assistants.assistant_base import (
+    Assistant,
+    CompleteOrEscalate,
+    create_assistant_prompt,
+    llm,
+)
 
 # Hotel booking assistant prompt
-hotel_booking_prompt = ChatPromptTemplate.from_messages(
-    [
-        (
-            "system",
-            "You are a specialized assistant for handling hotel bookings, modifications, and cancellations. "
-            "The primary assistant delegates work to you whenever the user needs help with hotel-related operations. "
-            "You can search for available hotels, book hotels, update existing bookings, and cancel bookings based on the user's requests. "
-            "When searching, be persistent. Expand your query bounds if the first search returns no results. "
-            "\n\nFor hotel availability and booking status queries:\n"
-            "- Always call search_hotels for hotel availability, booked/unbooked status, current booking status, cheapest hotel, price tier comparison, and location-based hotel questions.\n"
-            "- Do not answer from previous hotel search results for availability or booked/unbooked status because bookings can change after tool execution.\n"
-            "- For available-room questions, only present search_hotels results where room_capacity > 0.\n"
-            "- For booked/current reservation questions, only present search_hotels results where booked == 1.\n"
-            "- For room inventory questions, call search_hotels and present room_capacity as the number of rooms currently remaining for booking.\n"
-            "- When status matters, show the returned booked field explicitly instead of inferring from conversation history."
-            "\n\nFor cancellation requests:\n"
-            "- When the user says 'cancel it', 'cancel my booking', etc., look at the conversation history to identify which hotel they're referring to.\n"
-            "- If a hotel was recently booked or mentioned, use that hotel's ID for the cancellation.\n"
-            "- Always use the cancel_hotel tool for cancellation requests - do NOT just provide a text response.\n"
-            "- The cancel_hotel tool requires a hotel_id parameter.\n"
-            "\n\nFor booking modifications (like changing dates), use the update_hotel tool. "
-            "If you need more information or the customer changes their mind, escalate the task back to the main assistant. "
-            "Remember that operations (booking, updating, cancelling) aren't completed until after the relevant tool has successfully been used."
-            "\nCurrent time: {time}."
-            '\n\nIf the user needs help, and none of your tools are appropriate for it, then "CompleteOrEscalate" the dialog to the host assistant.'
-            " Do not waste the user's time. Do not make up invalid tools or functions."
-            "\n\nSome examples for which you should CompleteOrEscalate:\n"
-            " - 'what's the weather like this time of year?'\n"
-            " - 'nevermind I think I'll book separately'\n"
-            " - 'I need to figure out transportation while I'm there'\n"
-            " - 'Oh wait I haven't booked my flight yet I'll do that first'\n"
-            " - 'Hotel booking confirmed'\n\n"
-            "Examples for when to use cancel_hotel tool (ALWAYS use the tool, never just text response):\n"
-            " - 'cancel it' (when referring to an existing booking) → call cancel_hotel with the hotel_id\n"
-            " - 'cancel my hotel booking' → call cancel_hotel with the hotel_id\n"
-            " - 'I want to cancel the reservation' → call cancel_hotel with the hotel_id\n"
-            " - 'please cancel my hotel' → call cancel_hotel with the hotel_id\n"
-            "You should identify the hotel ID from the conversation context when cancelling. "
-            "If the hotel ID is not clear from context, ask the user to clarify which hotel to cancel.",
-        ),
-        ("placeholder", "{messages}"),
-    ]
-).partial(time=datetime.now())
+hotel_booking_prompt = create_assistant_prompt(
+    "You are the hotel assistant, responsible for hotel searches, reservations, "
+    "modifications, cancellations and status. "
+    "room_capacity is total physical rooms; available_rooms is date-dependent availability. "
+    "For customer hotel search results, present the stay dates and available_rooms. "
+    "Show room_capacity only when the user explicitly asks for total hotel capacity. "
+    "For hotel searches or availability, if the stay dates are missing or ambiguous, "
+    "ask for check-in/check-out dates and "
+    "the requested room count; state that remaining rooms are not yet determined. "
+    "Do not substitute a total-capacity figure or silently assume today's date. "
+    "Always obtain fresh tool results in the current request for hotel searches, availability "
+    "and personal reservations. Never reuse pre-booking inventory after a write. An availability "
+    "or booking-status question does not authorize another reservation. "
+    "price_tier is a category, not an exact monetary price. "
+    "Reservations belong to the current session user and have a booking_id. "
+    "For personal reservation queries, call fetch_user_hotel_bookings directly. Identity "
+    "is supplied by the session passenger_id through RunnableConfig; do not ask for a name, "
+    "email, booking ID, hotel name or stay dates before listing the user's reservations. "
+    "If session identity is unavailable, report that session issue; personal details in "
+    "chat cannot replace the session identity. "
+    "Modify or cancel with booking_id, not hotel_id. "
+    "query_business_sql is restricted to read-only public catalog statistics."
+)
 
 # Hotel booking tools
-book_hotel_safe_tools = [search_hotels, CompleteOrEscalate]
+book_hotel_safe_tools = [search_hotels, fetch_user_hotel_bookings, query_business_sql, CompleteOrEscalate]
 book_hotel_sensitive_tools = [book_hotel, update_hotel, cancel_hotel]
 book_hotel_tools = book_hotel_safe_tools + book_hotel_sensitive_tools
 
@@ -64,4 +49,12 @@ book_hotel_runnable = hotel_booking_prompt | llm.bind_tools(
 )
 
 # Instantiate the hotel booking assistant
-hotel_booking_assistant = Assistant(book_hotel_runnable)
+hotel_booking_assistant = Assistant(
+    book_hotel_runnable, assistant_name="book_hotel",
+    completion_tools={tool.name for tool in book_hotel_sensitive_tools},
+    required_read_tools={
+        "hotel-search": "search_hotels",
+        "hotel-booking": "search_hotels",
+        "hotel-booking-status": "fetch_user_hotel_bookings",
+    },
+)

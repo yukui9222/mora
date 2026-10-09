@@ -11,7 +11,7 @@ import sys
 # Add the customer_support_chat directory to the path
 sys.path.append(os.path.join(os.path.dirname(__file__), "..", ".."))
 
-from customer_support_chat.app.services.chat_service import process_user_message
+from customer_support_chat.app.services.chat_service import process_user_message, archive_session
 from .core.user_data_manager import (
     get_user_session, 
     update_user_chat_history, 
@@ -19,7 +19,8 @@ from .core.user_data_manager import (
     set_user_decision, 
     clear_pending_action, 
     clear_user_decision,
-    get_operation_log
+    get_operation_log,
+    save_user_data,
 )
 
 # Load environment variables
@@ -54,6 +55,13 @@ def get_session_data(request: Request):
             "thread_id": session_id,
             "passenger_id": "5102 899977"  # Default passenger ID
         }
+    # A stable browser user ID scopes long-term memory independently of a
+    # conversation thread and the demo passenger ID shared by the travel tools.
+    if "user_id" not in session_data["config"]:
+        session_data["config"]["user_id"] = (
+            request.cookies.get("memory_user_id") or str(uuid.uuid4())
+        )
+        save_user_data(session_id, session_data)
     
     return {
         "session_id": session_id,
@@ -71,6 +79,10 @@ async def get_chat_page(request: Request, session_data: dict = Depends(get_sessi
         "chat_history": session_data["user_data"].get("chat_history", [])
     })
     response.set_cookie(key="session_id", value=session_data["session_id"])
+    response.set_cookie(
+        key="memory_user_id", value=session_data["config"]["user_id"],
+        httponly=True, samesite="lax", max_age=365 * 24 * 3600,
+    )
     return response
 
 @app.post("/chat")
@@ -93,6 +105,13 @@ async def chat(chat_message: ChatMessage, session_data: dict = Depends(get_sessi
         return JSONResponse(content={"error": "An unexpected error occurred. Please try again later."}, status_code=500)
 
 # HITL (Human-in-the-Loop) endpoints
+
+@app.post("/archive-session")
+async def archive_session_endpoint(session_data: dict = Depends(get_session_data)):
+    """Explicit session-end archive; does not execute pending tool actions."""
+    if not await archive_session(session_data):
+        raise HTTPException(status_code=409, detail="会话尚未完成或记忆归档失败，请稍后重试。")
+    return {"archived": True}
 
 @app.get("/pending-action")
 async def get_pending_action_endpoint(session_data: dict = Depends(get_session_data)):

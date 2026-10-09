@@ -2,7 +2,15 @@
 import os
 import uuid
 from qdrant_client import QdrantClient
-from qdrant_client.http.models import Distance, VectorParams, PointStruct, Filter, FieldCondition, MatchValue
+from qdrant_client.http.models import (
+    Distance,
+    FieldCondition,
+    Filter,
+    FilterSelector,
+    MatchValue,
+    PointStruct,
+    VectorParams,
+)
 from customer_support_chat.app.core.settings import get_settings
 from customer_support_chat.app.services.utils import get_qdrant_client
 from customer_support_chat.app.services.vectordb.chunkenizer import recursive_character_splitting
@@ -42,13 +50,24 @@ class VectorDB:
     def generate_embedding(self, content):
         return self.embeddings.embed_query(content)
 
-    def upsert_vector(self, doc_id, chunk_text, embedding, url, chunk_index):
-        chunk_id = str(uuid.uuid4())
+    def upsert_vector(
+        self,
+        doc_id,
+        chunk_text,
+        embedding,
+        url,
+        chunk_index,
+        metadata=None,
+        point_id=None,
+    ):
+        chunk_id = point_id or str(uuid.uuid4())
         payload = {
             "url": url,
             "document_id": str(doc_id),
             "chunk_index": chunk_index,
             "chunk_text": chunk_text,
+            "content": chunk_text,
+            **(metadata or {}),
         }
 
         self.client.upsert(
@@ -56,6 +75,22 @@ class VectorDB:
             points=[
                 PointStruct(id=chunk_id, vector=embedding, payload=payload)
             ]
+        )
+
+    def delete_vectors_by_source(self, source):
+        """Delete FAQ child points for one source before an incremental refresh."""
+        self.client.delete(
+            collection_name=self.collection_name,
+            points_selector=FilterSelector(
+                filter=Filter(
+                    must=[
+                        FieldCondition(
+                            key="source",
+                            match=MatchValue(value=str(source)),
+                        )
+                    ]
+                )
+            ),
         )
 
     def create_embeddings(self, docs):

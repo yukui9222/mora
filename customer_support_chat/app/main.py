@@ -2,7 +2,7 @@
 
 import uuid
 import os  # Import os module for file operations
-from customer_support_chat.app.graph import multi_agentic_graph
+from customer_support_chat.app.graph import multi_agentic_graph, memory_runtime
 from customer_support_chat.app.services.utils import download_and_prepare_db
 from customer_support_chat.app.core.logger import logger
 from langchain_core.messages import ToolMessage, HumanMessage, AIMessage
@@ -35,6 +35,7 @@ def main():
     config = {
         "configurable": {
             "passenger_id": "5102 899977",  # Update with a valid passenger ID as needed
+            "user_id": os.environ.get("MEMORY_USER_ID", "5102 899977"),
             "thread_id": thread_id,
         }
     }
@@ -98,6 +99,17 @@ def main():
     except Exception as e:
         logger.error(f"An error occurred: {e}")
         print("An unexpected error occurred. Please check the logs for more details.")
+    finally:
+        # Each completed turn is already archived; retry on explicit CLI exit
+        # if a previous Chroma/model call failed. Never resolve pending approvals.
+        try:
+            snapshot = multi_agentic_graph.get_state(config)
+            if not snapshot.next:
+                updates = memory_runtime.finalize(snapshot.values, config)
+                if updates:
+                    multi_agentic_graph.update_state(config, updates, as_node="memory_finalize")
+        except Exception:
+            logger.warning("Unable to archive session on CLI exit", exc_info=True)
 
 if __name__ == "__main__":
     main()

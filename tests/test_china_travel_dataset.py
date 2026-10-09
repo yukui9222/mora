@@ -34,6 +34,9 @@ class ChinaTravelDatasetTest(unittest.TestCase):
         }
         self.assertIn("room_capacity", columns)
         self.assertIn("description", columns)
+        self.assertNotIn("booked", columns)
+        self.assertNotIn("checkin_date", columns)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM hotel_bookings").fetchone()[0], 0)
         self.assertEqual(columns["room_capacity"][3], 1, "room_capacity must be NOT NULL")
         self.assertEqual(columns["description"][3], 1, "description must be NOT NULL")
         schema_sql = self.conn.execute(

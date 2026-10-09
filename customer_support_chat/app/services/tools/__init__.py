@@ -15,6 +15,7 @@ from .cars import (
 )
 from .hotels import (
     search_hotels,
+    fetch_user_hotel_bookings,
     book_hotel,
     update_hotel,
     cancel_hotel,
@@ -26,6 +27,7 @@ from .excursions import (
     cancel_excursion,
 )
 # New tools for extended functionalities
+from .sql_query import query_business_sql
 from .woocommerce import search_products, search_orders
 from .forms import submit_form
 from .blog import search_blog_posts
@@ -42,6 +44,8 @@ __all__ = [
     "update_car_rental",
     "cancel_car_rental",
     "search_hotels",
+    "fetch_user_hotel_bookings",
+    "query_business_sql",
     "book_hotel",
     "update_hotel",
     "cancel_hotel",

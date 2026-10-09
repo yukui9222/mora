@@ -11,6 +11,7 @@ DROP TABLE IF EXISTS tickets;
 DROP TABLE IF EXISTS flights;
 DROP TABLE IF EXISTS trip_recommendations;
 DROP TABLE IF EXISTS car_rentals;
+DROP TABLE IF EXISTS hotel_bookings;
 DROP TABLE IF EXISTS hotels;
 
 -- Create flights table
@@ -54,18 +55,29 @@ CREATE TABLE boarding_passes (
     FOREIGN KEY (flight_id) REFERENCES flights(flight_id) ON DELETE CASCADE
 );
 
--- Create hotels table
+-- Create hotels table (catalog and total physical room capacity)
 CREATE TABLE hotels (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
     location TEXT NOT NULL,
     price_tier TEXT NOT NULL CHECK (price_tier IN ('Budget', 'Mid-tier', 'Luxury')),
     description TEXT NOT NULL,
-    -- Current number of rooms still available for booking.
-    room_capacity INTEGER NOT NULL CHECK (room_capacity BETWEEN 0 AND 15),
-    checkin_date DATE,
-    checkout_date DATE,
-    booked INTEGER NOT NULL DEFAULT 0 CHECK (booked IN (0, 1))
+    room_capacity INTEGER NOT NULL CHECK (room_capacity BETWEEN 0 AND 15)
+);
+
+-- A reservation belongs to a user and consumes rooms on [checkin, checkout).
+-- NULL passenger_id is reserved for legacy bookings with unknown ownership.
+CREATE TABLE hotel_bookings (
+    booking_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    hotel_id INTEGER NOT NULL REFERENCES hotels(id),
+    passenger_id TEXT,
+    checkin_date DATE NOT NULL,
+    checkout_date DATE NOT NULL,
+    room_count INTEGER NOT NULL CHECK (room_count > 0),
+    status TEXT NOT NULL DEFAULT 'confirmed' CHECK (status IN ('confirmed', 'cancelled')),
+    CHECK (length(checkin_date) = 10 AND julianday(checkin_date) IS NOT NULL),
+    CHECK (length(checkout_date) = 10 AND julianday(checkout_date) IS NOT NULL),
+    CHECK (checkout_date > checkin_date)
 );
 
 -- Create car_rentals table
@@ -95,7 +107,8 @@ CREATE INDEX idx_flights_departure_airport ON flights(departure_airport);
 CREATE INDEX idx_flights_arrival_airport ON flights(arrival_airport);
 CREATE INDEX idx_flights_scheduled_departure ON flights(scheduled_departure);
 CREATE INDEX idx_hotels_location ON hotels(location);
-CREATE INDEX idx_hotels_booked ON hotels(booked);
+CREATE INDEX idx_hotel_bookings_user ON hotel_bookings(passenger_id, status);
+CREATE INDEX idx_hotel_bookings_inventory ON hotel_bookings(hotel_id, status, checkin_date, checkout_date);
 CREATE INDEX idx_car_rentals_location ON car_rentals(location);
 CREATE INDEX idx_car_rentals_booked ON car_rentals(booked);
 CREATE INDEX idx_trip_recommendations_location ON trip_recommendations(location);

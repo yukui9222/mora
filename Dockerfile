@@ -25,6 +25,7 @@ RUN poetry config virtualenvs.create false \
 # Copy application code
 COPY customer_support_chat /app/customer_support_chat
 COPY vectorizer /app/vectorizer
+COPY skills /app/skills
 
 # Set environment variables
 ENV PYTHONPATH="/app"

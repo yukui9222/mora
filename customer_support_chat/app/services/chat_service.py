@@ -1,29 +1,46 @@
-# customer_support_chat/app/services/chat_service.py
-"""
-This module provides a service to process user messages using the LangGraph multi-agent system.
-It encapsulates the core chat logic from main.py to make it reusable in a web application context.
-"""
+"""Run web conversations and resume approved LangGraph tool operations."""
 
 import asyncio
-import sys
 import os
-from typing import Dict, Any, List, Union
-from langchain_core.messages import ToolMessage, HumanMessage, AIMessage
-from customer_support_chat.app.graph import multi_agentic_graph
-from customer_support_chat.app.core.logger import logger
+import sys
+from typing import Any, Dict
+from weakref import WeakValueDictionary
 
-# Try to import web_app modules
+from langchain_core.messages import AIMessage, ToolMessage
+from openai import APIConnectionError, APITimeoutError
+
+from customer_support_chat.app.core.logger import logger
+from customer_support_chat.app.graph import multi_agentic_graph
+
 try:
-    # Add the project root directory to the path
     project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
     if project_root not in sys.path:
         sys.path.append(project_root)
-    
-    from web_app.app.core.user_data_manager import set_pending_action, get_pending_action, get_user_decision, clear_pending_action, clear_user_decision, add_operation_log
+    from web_app.app.core.user_data_manager import (
+        add_operation_log, clear_pending_action, clear_user_decision,
+        get_pending_action, set_pending_action,
+    )
     WEB_APP_AVAILABLE = True
-except ImportError as e:
-    logger.warning(f"Web app modules not available. HITL functionality will be limited. Error: {e}")
+except ImportError as error:
+    logger.warning("Web approval interface unavailable: %s", error)
     WEB_APP_AVAILABLE = False
+
+
+SENSITIVE_NODES = {
+    "update_flight_sensitive_tools", "book_car_rental_sensitive_tools",
+    "book_hotel_sensitive_tools", "book_excursion_sensitive_tools",
+}
+APPROVAL_PROMPT = "请在审批弹窗中确认或拒绝待执行操作；确认前不会执行。"
+_session_locks = WeakValueDictionary()
+
+
+def _session_lock(session_data):
+    key = session_data.get("config", {}).get("thread_id") or session_data["session_id"]
+    lock = _session_locks.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _session_locks[key] = lock
+    return lock
 
 
 def _has_tool_calls(message: Any) -> bool:
@@ -44,475 +61,176 @@ def _message_identity(message: Any) -> Any:
     return getattr(message, "id", None) or id(message)
 
 
-async def process_user_message(session_data: Dict[str, Any], user_message: str) -> str:
-    """
-    Process a user message using the LangGraph multi-agent system.
-    
-    Args:
-        session_data (Dict[str, Any]): The session data containing the config (thread_id, passenger_id).
-        user_message (str): The user's message to process.
-        
-    Returns:
-        str: The AI's response message.
-    """
-    # Extract the config from session_data
-    config = session_data.get("config", {})
-    # Ensure it's in the correct format for LangGraph
-    langgraph_config = {"configurable": config}
-    
-    latest_ai_response = None
-    
-    try:
-        # Seed with existing graph messages so each web request only displays new output.
-        initial_snapshot = multi_agentic_graph.get_state(langgraph_config)
-        initial_messages = (
-            initial_snapshot.values.get("messages", [])
-            if initial_snapshot.values
-            else []
-        )
-        printed_message_ids = {
-            _message_identity(message)
-            for message in initial_messages
-        }
+def _log(session_data, entry):
+    if WEB_APP_AVAILABLE:
+        add_operation_log(session_data["session_id"], entry)
 
-        # Add user input to operation log
-        if WEB_APP_AVAILABLE:
-            add_operation_log(session_data["session_id"], {
-                "type": "user_input",
-                "title": "User Message",
-                "content": user_message
-            })
-        
-        # Process the user input through the graph
-        # Use astream_events for better async support and more granular control
-        # However, for simplicity and compatibility with the existing code, we'll use stream
-        events = multi_agentic_graph.stream(
-            {"messages": [("user", user_message)]}, langgraph_config, stream_mode="values"
-        )
-        
-        # Collect messages from the stream
-        all_tool_calls_needing_response = []  # Track all tool calls that need responses
-        
-        for event in events:
-            messages = event.get("messages", [])
-            for message in messages:
-                message_id = _message_identity(message)
-                if message_id not in printed_message_ids:
-                    # Track any tool calls that need responses
-                    if _has_tool_calls(message):
-                        for tool_call in message.tool_calls:
-                            # Only track tool calls that haven't been handled yet
-                            if tool_call["id"] not in [tc["id"] for tc in all_tool_calls_needing_response]:
-                                all_tool_calls_needing_response.append(tool_call)
-                                logger.debug(f"Tracking tool call: {tool_call['name']} (ID: {tool_call['id']})")
-                    
-                    # Log different types of messages
-                    if WEB_APP_AVAILABLE:
-                        if _has_tool_calls(message):
-                            # Add tool calls to operation log
-                            for tool_call in message.tool_calls:
-                                add_operation_log(session_data["session_id"], {
-                                    "type": "tool_call",
-                                    "title": f"{tool_call['name']} call",
-                                    "content": "\n".join([f"{k}: {v}" for k, v in tool_call['args'].items()]),
-                                    "details": {
-                                        "tool_name": tool_call['name'],
-                                        "tool_call_id": tool_call['id'],
-                                        "parameters": tool_call['args']
-                                    }
-                                })
-                        elif _is_visible_ai_response(message):
-                            # Add AI response to operation log only if it has meaningful content
-                            add_operation_log(session_data["session_id"], {
-                                "type": "ai_response",
-                                "title": "AI Response",
-                                "content": message.content
-                            })
-                    
-                    # message.pretty_print()  # We don't want to print to console in a web app
-                    if _is_visible_ai_response(message):
-                        # Only keep the latest AI response, not all of them
-                        latest_ai_response = message.content
-                    printed_message_ids.add(message_id)
-                    
-        logger.info(f"Processed {len(all_tool_calls_needing_response)} tool calls during stream")
-                    
-        # Check for interrupts (HITL)
-        snapshot = multi_agentic_graph.get_state(langgraph_config)
-        logger.info(f"Graph snapshot - next: {snapshot.next}, values keys: {list(snapshot.values.keys()) if snapshot.values else 'None'}")
-        
-        if snapshot.next:
-            # Handle the interrupt by providing appropriate tool message responses
-            logger.info("Interrupt occurred. In a web app, this would require user approval.")
-            
-            # Get the last message which should contain tool calls
-            last_message = snapshot.values["messages"][-1] if snapshot.values.get("messages") else None
-            
-            if last_message and hasattr(last_message, 'tool_calls') and last_message.tool_calls:
-                logger.info(f"Last message has {len(last_message.tool_calls)} tool calls: {[tc['name'] for tc in last_message.tool_calls]}")
-                
-                # For web app context, we'll set the pending action and wait for user input
-                if WEB_APP_AVAILABLE:
-                    # Extract tool call details for user approval
-                    tool_calls_details = []
-                    for tool_call in last_message.tool_calls:
-                        tool_calls_details.append({
-                            "id": tool_call["id"],
-                            "name": tool_call["name"],
-                            "args": tool_call["args"]
-                        })
-                    
-                    # Store the pending action
-                    pending_action = {
-                        "tool_calls": tool_calls_details,
-                        "timestamp": asyncio.get_event_loop().time()
-                    }
-                    set_pending_action(session_data["session_id"], pending_action)
-                    
-                    # Add interrupt to operation log
-                    add_operation_log(session_data["session_id"], {
-                        "type": "system_message",
-                        "title": "HITL Interrupt",
-                        "content": "Sensitive action requires user approval",
-                        "details": {
-                            "tool_calls": tool_calls_details
-                        }
+
+def _error_response(error):
+    if isinstance(error, APITimeoutError):
+        return "模型服务请求超时，本次处理未完成，请稍后重试。"
+    if isinstance(error, APIConnectionError):
+        return "模型服务连接失败，本次处理未完成，请稍后重试。"
+    return "处理请求时发生错误，本次处理未完成，请稍后重试。"
+
+
+def _pending_from_snapshot(snapshot):
+    if len(snapshot.next) != 1 or snapshot.next[0] not in SENSITIVE_NODES:
+        return None
+    messages = snapshot.values.get("messages", [])
+    calls = getattr(messages[-1], "tool_calls", None) if messages else None
+    if not calls:
+        return None
+    return {
+        "node": snapshot.next[0],
+        "tool_calls": [{"id": call["id"], "name": call["name"], "args": call["args"]} for call in calls],
+        "timestamp": asyncio.get_running_loop().time(),
+    }
+
+
+async def _store_pending(session_data, config):
+    pending = _pending_from_snapshot(await multi_agentic_graph.aget_state(config))
+    if pending and WEB_APP_AVAILABLE:
+        set_pending_action(session_data["session_id"], pending)
+        _log(session_data, {
+            "type": "system_message", "title": "HITL Interrupt",
+            "content": "Sensitive action requires user approval",
+            "details": {"tool_calls": pending["tool_calls"]},
+        })
+    return pending
+
+
+async def _stream_graph(session_data, graph_input, config):
+    initial_snapshot = await multi_agentic_graph.aget_state(config)
+    initial_messages = initial_snapshot.values.get("messages", []) if initial_snapshot.values else []
+    printed_message_ids = {_message_identity(message) for message in initial_messages}
+    latest_response = None
+    # Async execution also supports the async travel write tools during approval.
+    async for event in multi_agentic_graph.astream(graph_input, config, stream_mode="values"):
+        for message in event.get("messages", []):
+            identifier = _message_identity(message)
+            if identifier in printed_message_ids:
+                continue
+            printed_message_ids.add(identifier)
+            if _has_tool_calls(message):
+                for call in message.tool_calls:
+                    _log(session_data, {
+                        "type": "tool_call", "title": f"{call['name']} call",
+                        "content": "\n".join(f"{key}: {value}" for key, value in call["args"].items()),
+                        "details": {"tool_name": call["name"], "tool_call_id": call["id"], "parameters": call["args"]},
                     })
-                    
-                    # Create tool message responses to acknowledge the tool calls
-                    # This is necessary to prevent the error about missing tool call responses
-                    tool_messages = []
-                    for tool_call in last_message.tool_calls:
-                        tool_messages.append(
-                            ToolMessage(
-                                tool_call_id=tool_call["id"],
-                                content="Action requires user approval. Please wait for user decision.",
-                            )
-                        )
-                    
-                    logger.info(f"Sending {len(tool_messages)} acknowledgment messages for HITL")
-                    
-                    # Send the tool messages to acknowledge the tool calls
-                    # This will prevent the error about missing tool call responses
-                    multi_agentic_graph.update_state(
-                        langgraph_config,
-                        {"messages": tool_messages},
-                    )
-                    
-                    if not latest_ai_response:
-                        latest_ai_response = "Please review the pending action in the approval dialog."
-                else:
-                    # Fallback to automatic denial if web app is not available
-                    # Create tool message responses for ALL tool calls
-                    tool_messages = []
-                    for tool_call in last_message.tool_calls:
-                        tool_messages.append(
-                            ToolMessage(
-                                tool_call_id=tool_call["id"],
-                                content="API call denied by user. Reasoning: 'Sensitive operations require explicit approval in web interface. Please contact support for assistance with booking changes or cancellations.'. Continue assisting, accounting for the user's input.",
-                            )
-                        )
-                    
-                    # Continue the graph execution with the denial responses
-                    denial_response = multi_agentic_graph.invoke(
-                        {"messages": tool_messages},
-                        langgraph_config,
-                    )
-                    
-                    # Process the denial response messages
-                    messages = denial_response.get("messages", [])
-                    for message in messages:
-                        message_id = _message_identity(message)
-                        if message_id not in printed_message_ids:
-                            if _is_visible_ai_response(message):
-                                # Only keep the latest AI response from denial processing
-                                latest_ai_response = message.content
-                            printed_message_ids.add(message_id)
-            else:
-                logger.warning("Interrupt detected but no tool calls found in last message")
-                # Fallback if no tool calls found
-                if not latest_ai_response:
-                    latest_ai_response = "Please review the pending action in the approval dialog."
-        else:
-            logger.info("No interrupt detected")
-            # No interrupt occurred, but check if there are any unhandled tool calls that need responses
-            # This is a safeguard to prevent the tool_calls error in edge cases
-            if all_tool_calls_needing_response:
-                logger.info(f"Checking {len(all_tool_calls_needing_response)} tool calls for proper acknowledgment")
-                
-                # Check if all tool calls have been handled by looking at the final state
-                final_messages = snapshot.values.get("messages", [])
-                handled_tool_call_ids = set()
-                
-                # Collect all tool call IDs that have corresponding tool messages
-                for msg in final_messages:
-                    if hasattr(msg, 'tool_call_id') and msg.tool_call_id:
-                        handled_tool_call_ids.add(msg.tool_call_id)
-                
-                logger.info(f"Found {len(handled_tool_call_ids)} handled tool call IDs")
-                
-                # Find any tool calls that don't have responses
-                unhandled_tool_calls = [
-                    tc for tc in all_tool_calls_needing_response 
-                    if tc["id"] not in handled_tool_call_ids
-                ]
-                
-                if unhandled_tool_calls:
-                    logger.warning(f"Found {len(unhandled_tool_calls)} unhandled tool calls, creating acknowledgment messages")
-                    
-                    for tc in unhandled_tool_calls:
-                        logger.warning(f"Unhandled tool call: {tc['name']} (ID: {tc['id']})")
-                    
-                    # Create acknowledgment messages for unhandled tool calls
-                    acknowledgment_messages = []
-                    for tool_call in unhandled_tool_calls:
-                        acknowledgment_messages.append(
-                            ToolMessage(
-                                tool_call_id=tool_call["id"],
-                                content=f"Tool '{tool_call['name']}' processed successfully.",
-                            )
-                        )
-                    
-                    # Send acknowledgment messages if there are any
-                    if acknowledgment_messages:
-                        try:
-                            multi_agentic_graph.update_state(
-                                langgraph_config,
-                                {"messages": acknowledgment_messages},
-                            )
-                            logger.info(f"Sent {len(acknowledgment_messages)} acknowledgment messages for unhandled tool calls")
-                        except Exception as ack_error:
-                            logger.error(f"Failed to send acknowledgment messages: {ack_error}")
-                else:
-                    logger.info("All tool calls have been properly acknowledged")
-            
-        # Return the latest AI response, or a default message if no AI response was generated
-        if latest_ai_response:
-            return latest_ai_response
-        else:
-            return "I'm sorry, I didn't understand that. Could you please rephrase?"
-            
-    except Exception as e:
-        logger.error(f"An error occurred while processing the user message: {e}")
-        
-        # Special handling for the tool_calls error
-        if "tool_calls must be followed by tool messages" in str(e):
-            logger.warning("Detected tool_calls acknowledgment error - attempting recovery")
-            logger.error(f"Full error details: {e}")
-            
-            try:
-                # Get the current graph state to understand what tool calls were made
-                snapshot = multi_agentic_graph.get_state(langgraph_config)
-                logger.info(f"Graph state - next: {snapshot.next}")
-                
-                # Look for the last message with tool calls
-                if snapshot.values and "messages" in snapshot.values:
-                    messages = snapshot.values["messages"]
-                    logger.info(f"Total messages in state: {len(messages)}")
-                    
-                    # Find messages with tool calls
-                    for i, msg in enumerate(reversed(messages[-10:])):
-                        if hasattr(msg, 'tool_calls') and msg.tool_calls:
-                            logger.info(f"Message {len(messages)-i} has {len(msg.tool_calls)} tool calls:")
-                            for tc in msg.tool_calls:
-                                logger.info(f"  - {tc['name']} (ID: {tc['id']})")
-                
-                # Try to extract tool call ID from error message and create acknowledgment
-                error_str = str(e)
-                if "tool_call_ids did not have response messages:" in error_str:
-                    # Extract the tool call ID from the error message
-                    import re
-                    tool_call_match = re.search(r'call_[a-zA-Z0-9]+', error_str)
-                    if tool_call_match:
-                        missing_tool_call_id = tool_call_match.group()
-                        logger.info(f"Creating emergency acknowledgment for tool call ID: {missing_tool_call_id}")
-                        
-                        # Create an emergency acknowledgment message
-                        emergency_acknowledgment = ToolMessage(
-                            tool_call_id=missing_tool_call_id,
-                            content="Emergency acknowledgment: Tool call processed.",
-                        )
-                        
-                        # Try to send the acknowledgment
-                        multi_agentic_graph.update_state(
-                            langgraph_config,
-                            {"messages": [emergency_acknowledgment]},
-                        )
-                        
-                        logger.info("Emergency acknowledgment sent successfully")
-                        
-                        # Return a response indicating the issue was handled
-                        return "I apologize for the technical difficulty. Your request has been processed. Please try rephrasing your question if you need additional assistance."
-                        
-            except Exception as recovery_error:
-                logger.error(f"Failed to recover from tool_calls error: {recovery_error}")
-        
-        # Add error to operation log
-        if WEB_APP_AVAILABLE:
-            add_operation_log(session_data["session_id"], {
-                "type": "error",
-                "title": "Processing Error",
-                "content": str(e)
-            })
-        # In a web app, you might want to return a more user-friendly error message
-        # or handle different types of errors differently
-        return "An unexpected error occurred while processing your request. Please try again later."
+            elif isinstance(message, ToolMessage):
+                _log(session_data, {
+                    "type": "tool_result", "title": f"{message.name or 'Tool'} Result",
+                    "content": message.content, "details": {"tool_call_id": message.tool_call_id},
+                })
+            elif _is_visible_ai_response(message):
+                latest_response = message.content
+                _log(session_data, {"type": "ai_response", "title": "AI Response", "content": message.content})
+    return latest_response
+
+
+async def _write_results(config, calls):
+    identifiers = {call["id"] for call in calls}
+    snapshot = await multi_agentic_graph.aget_state(config)
+    return [message.content for message in snapshot.values.get("messages", [])
+            if isinstance(message, ToolMessage) and message.tool_call_id in identifiers]
+
+
+async def _reject_snapshot(config, pending):
+    # Mark the sensitive node resolved without executing its tools. The existing
+    # edges then return to the specialist with real rejection ToolMessages.
+    await multi_agentic_graph.aupdate_state(config, {"messages": [
+        ToolMessage(name=call["name"], tool_call_id=call["id"],
+                    content="User rejected this operation. No action was executed. Do not retry it without a new explicit request.")
+        for call in pending["tool_calls"]
+    ]}, as_node=pending["node"])
+
+
+async def process_user_message(session_data: Dict[str, Any], user_message: str) -> str:
+    config = {"configurable": session_data.get("config", {})}
+    async with _session_lock(session_data):
+        try:
+            # Do not append a new user turn between a tool call and its result.
+            if await _store_pending(session_data, config):
+                return APPROVAL_PROMPT
+            if WEB_APP_AVAILABLE and get_pending_action(session_data["session_id"]):
+                # The checkpoint may have expired while the UI kept an approval.
+                clear_pending_action(session_data["session_id"])
+                clear_user_decision(session_data["session_id"])
+            _log(session_data, {"type": "user_input", "title": "User Message", "content": user_message})
+            response = await _stream_graph(session_data, {"messages": [("user", user_message)]}, config)
+            pending = await _store_pending(session_data, config)
+            if pending:
+                if WEB_APP_AVAILABLE:
+                    return APPROVAL_PROMPT
+                await _reject_snapshot(config, pending)
+                await _stream_graph(session_data, None, config)
+                return "当前环境不支持审批，待确认操作未执行。"
+            return response or "未取得查询结果，请补充信息后重试。"
+        except Exception as error:
+            logger.exception("Failed to process user message")
+            _log(session_data, {"type": "error", "title": "Processing Error", "content": str(error)})
+            return _error_response(error)
+
+
+async def archive_session(session_data: Dict[str, Any]) -> bool:
+    """Explicit close hook; incomplete tool/approval runs must remain resumable."""
+    from customer_support_chat.app.graph import memory_runtime
+
+    config = {"configurable": session_data.get("config", {})}
+    async with _session_lock(session_data):
+        snapshot = await multi_agentic_graph.aget_state(config)
+        if snapshot.next:
+            return False
+        messages = snapshot.values.get("messages", [])
+        if not messages:
+            return True
+        if snapshot.values.get("memory_last_finalized_id") == messages[-1].id:
+            return True  # Already archived by the normal round-finalize node.
+        updates = await memory_runtime.afinalize(snapshot.values, config)
+        if not updates:
+            return False
+        await multi_agentic_graph.aupdate_state(config, updates, as_node="memory_finalize")
+        return True
 
 
 async def process_user_decision(session_data: Dict[str, Any], decision: str) -> str:
-    """
-    Process a user's decision (approve/reject) for a pending action.
-    
-    Args:
-        session_data (Dict[str, Any]): The session data containing the config (thread_id, passenger_id).
-        decision (str): The user's decision ('approve' or 'reject').
-        
-    Returns:
-        str: The AI's response message after processing the decision.
-    """
     if not WEB_APP_AVAILABLE:
-        return "HITL functionality is not available in this environment."
-    
-    # Extract the config from session_data
-    config = session_data.get("config", {})
-    # Ensure it's in the correct format for LangGraph
-    langgraph_config = {"configurable": config}
-    
-    # Variable to track printed message IDs to avoid duplicates
-    printed_message_ids = set()
-    result_message = ""
-    
-    try:
-        # Get the pending action
-        pending_action = get_pending_action(session_data["session_id"])
-        if not pending_action:
-            return "No pending action found."
-        
-        # Add user decision to operation log
-        add_operation_log(session_data["session_id"], {
-            "type": "user_input",
-            "title": "User Decision",
-            "content": f"User {decision.lower()}d the action"
-        })
-        
-        # Get the tool calls from the pending action
-        tool_calls = pending_action.get("tool_calls", [])
-        
-        if decision.lower() == "approve":
-            # For approval, we directly execute the tools
-            # This is a simplified approach - in a real implementation, you would
-            # execute the actual tools and return their results
-            for tool_call in tool_calls:
-                tool_name = tool_call["name"]
-                tool_args = tool_call["args"]
-                
-                # Import and execute the appropriate tools
-                try:
-                    if tool_name == "update_hotel":
-                        from customer_support_chat.app.services.tools.hotels import update_hotel
-                        # Use ainvoke for async functions
-                        result = await update_hotel.ainvoke(tool_args)
-                        result_message = f"Hotel updated successfully: {result}"
-                    elif tool_name == "book_hotel":
-                        from customer_support_chat.app.services.tools.hotels import book_hotel
-                        # Use ainvoke for async functions
-                        result = await book_hotel.ainvoke(tool_args)
-                        result_message = f"Hotel booked successfully: {result}"
-                    elif tool_name == "cancel_hotel":
-                        from customer_support_chat.app.services.tools.hotels import cancel_hotel
-                        # Use ainvoke for async functions
-                        result = await cancel_hotel.ainvoke(tool_args)
-                        result_message = f"Hotel cancelled successfully: {result}"
-                    elif tool_name == "update_car_rental":
-                        from customer_support_chat.app.services.tools.cars import update_car_rental
-                        # Use ainvoke for async functions
-                        result = await update_car_rental.ainvoke(tool_args)
-                        result_message = f"Car rental updated successfully: {result}"
-                    elif tool_name == "book_car_rental":
-                        from customer_support_chat.app.services.tools.cars import book_car_rental
-                        # Use ainvoke for async functions
-                        result = await book_car_rental.ainvoke(tool_args)
-                        result_message = f"Car rental booked successfully: {result}"
-                    elif tool_name == "cancel_car_rental":
-                        from customer_support_chat.app.services.tools.cars import cancel_car_rental
-                        # Use ainvoke for async functions
-                        result = await cancel_car_rental.ainvoke(tool_args)
-                        result_message = f"Car rental cancelled successfully: {result}"
-                    elif tool_name == "book_excursion":
-                        from customer_support_chat.app.services.tools.excursions import book_excursion
-                        # Use ainvoke for async functions
-                        result = await book_excursion.ainvoke(tool_args)
-                        result_message = f"Excursion booked successfully: {result}"
-                    elif tool_name == "update_excursion":
-                        from customer_support_chat.app.services.tools.excursions import update_excursion
-                        # Use ainvoke for async functions
-                        result = await update_excursion.ainvoke(tool_args)
-                        result_message = f"Excursion updated successfully: {result}"
-                    elif tool_name == "cancel_excursion":
-                        from customer_support_chat.app.services.tools.excursions import cancel_excursion
-                        # Use ainvoke for async functions
-                        result = await cancel_excursion.ainvoke(tool_args)
-                        result_message = f"Excursion cancelled successfully: {result}"
-                    elif tool_name == "update_ticket_to_new_flight":
-                        from customer_support_chat.app.services.tools.flights import update_ticket_to_new_flight
-                        # Use ainvoke for async functions
-                        result = await update_ticket_to_new_flight.ainvoke(tool_args, config=langgraph_config)
-                        result_message = f"Flight updated successfully: {result}"
-                    elif tool_name == "cancel_ticket":
-                        from customer_support_chat.app.services.tools.flights import cancel_ticket
-                        # Use ainvoke for async functions
-                        result = await cancel_ticket.ainvoke(tool_args, config=langgraph_config)
-                        result_message = f"Flight cancelled successfully: {result}"
-                    else:
-                        result_message = f"Tool {tool_name} executed successfully (tool not implemented in approval handler)"
-                    
-                    # Add tool execution result to operation log
-                    add_operation_log(session_data["session_id"], {
-                        "type": "tool_result",
-                        "title": f"{tool_name} Result",
-                        "content": result if 'result' in locals() else result_message
-                    })
-                    
-                except Exception as e:
-                    error_msg = f"Error executing {tool_name}: {str(e)}"
-                    result_message = error_msg
-                    add_operation_log(session_data["session_id"], {
-                        "type": "error",
-                        "title": f"{tool_name} Execution Error",
-                        "content": error_msg
-                    })
-        else:  # reject
-            # For rejection, we simply inform the user
-            result_message = "Operation cancelled by user."
-            # Add cancellation to operation log
-            add_operation_log(session_data["session_id"], {
-                "type": "system_message",
-                "title": "Action Cancelled",
-                "content": "User rejected the sensitive action"
-            })
-        
-        # Clear the pending action and user decision
-        clear_pending_action(session_data["session_id"])
-        clear_user_decision(session_data["session_id"])
-        
-        # Return the result message
-        if result_message:
-            return result_message
-        else:
-            return "Action processed successfully."
-            
-    except Exception as e:
-        logger.error(f"An error occurred while processing the user decision: {e}")
-        # Add error to operation log
-        add_operation_log(session_data["session_id"], {
-            "type": "error",
-            "title": "Decision Processing Error",
-            "content": str(e)
-        })
-        # Clear the pending action and user decision even if there was an error
+        return "当前环境不支持审批。"
+    if decision.lower() not in {"approve", "reject"}:
+        return "无效的审批决定，请选择确认或拒绝。"
+    config = {"configurable": session_data.get("config", {})}
+    async with _session_lock(session_data):
+        pending = get_pending_action(session_data["session_id"])
+        if not pending:
+            return "当前没有待审批操作。"
+        calls = pending.get("tool_calls", [])
         try:
+            current = _pending_from_snapshot(await multi_agentic_graph.aget_state(config))
+            if not current or current["tool_calls"] != calls:
+                clear_pending_action(session_data["session_id"])
+                clear_user_decision(session_data["session_id"])
+                return "待审批操作已失效，请重新发起请求。"
+            _log(session_data, {"type": "user_input", "title": "User Decision", "content": f"User {decision.lower()}d the action"})
             clear_pending_action(session_data["session_id"])
             clear_user_decision(session_data["session_id"])
-        except:
-            pass
-        return "An unexpected error occurred while processing your decision. Please try again later."
+            if decision.lower() == "reject":
+                await _reject_snapshot(config, current)
+            # Approval resumes the original tool node exactly once. ToolNode
+            # records results and passes RunnableConfig, including user identity.
+            response = await _stream_graph(session_data, None, config)
+            results = await _write_results(config, calls)
+            if await _store_pending(session_data, config):
+                return "\n".join([*(str(result) for result in results), APPROVAL_PROMPT])
+            return response or "\n".join(str(result) for result in results) or "审批已处理，但未取得执行结果。"
+        except Exception as error:
+            logger.exception("Failed to process approval decision")
+            _log(session_data, {"type": "error", "title": "Decision Processing Error", "content": str(error)})
+            results = await _write_results(config, calls)
+            if results:
+                # A later model failure must not hide committed writes or make
+                # the user approve and execute the same operation a second time.
+                return "\n".join([*(str(result) for result in results), _error_response(error)])
+            await _store_pending(session_data, config)
+            return _error_response(error)

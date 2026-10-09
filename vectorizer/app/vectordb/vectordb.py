@@ -5,7 +5,7 @@ import re
 import requests
 from tqdm import tqdm
 from qdrant_client import QdrantClient
-from qdrant_client.models import Distance, VectorParams, PointStruct
+from qdrant_client.models import Distance, PayloadSchemaType, VectorParams, PointStruct
 from vectorizer.app.core.settings import get_settings
 from vectorizer.app.core.logger import logger
 from .chunkenizer import recursive_character_splitting, split_text_for_embedding
@@ -16,6 +16,8 @@ from tqdm.asyncio import tqdm_asyncio
 from more_itertools import chunked
 import time
 from pathlib import Path
+from threading import Lock
+from .faq_index import build_faq_parent_child_documents
 
 settings = get_settings()
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -64,37 +66,53 @@ class VectorDB:
     def __init__(self, table_name, collection_name, create_collection=False):
         self.table_name = table_name
         self.collection_name = collection_name
-        self.connect_to_qdrant()
+        self._faq_hybrid_retriever = None
+        self._client = None
+        self._client_lock = Lock()
         if create_collection:
+            self.connect_to_qdrant()
             self.create_or_clear_collection()
+
+    @property
+    def client(self):
+        """Connect on first use so an unavailable index does not prevent startup."""
+        if self._client is None:
+            with self._client_lock:
+                if self._client is None:
+                    self.connect_to_qdrant()
+        return self._client
 
     def connect_to_qdrant(self):
         # Use API key if provided (for cloud Qdrant), otherwise connect without it (for local)
         logger.info(f"🔗 Connecting to Qdrant...")
         logger.info(f"🌐 URL: {settings.QDRANT_URL}")
-        logger.info(f"🔑 API Key: {'***' + settings.QDRANT_KEY[-10:] if settings.QDRANT_KEY else 'None'}")
+        logger.info(f"🔑 API Key: {'configured' if settings.QDRANT_KEY else 'None'}")
         
+        client = None
         try:
             if settings.QDRANT_KEY:
                 logger.info("🔐 Using API key authentication")
-                self.client = QdrantClient(
+                client = QdrantClient(
                     url=settings.QDRANT_URL, 
                     api_key=settings.QDRANT_KEY,
                     timeout=60  # Increase timeout to 60 seconds
                 )
             else:
                 logger.info("🔓 No API key - connecting without authentication")
-                self.client = QdrantClient(url=settings.QDRANT_URL, timeout=60)
+                client = QdrantClient(url=settings.QDRANT_URL, timeout=60)
             
             # Test the connection
             logger.info("🧪 Testing connection by getting collections...")
-            collections = self.client.get_collections()
+            collections = client.get_collections()
             logger.info(f"✅ Connected to Qdrant successfully! Found {len(collections.collections)} existing collections:")
             
             for collection in collections.collections:
                 logger.info(f"  📁 {collection.name}")
+            self._client = client
                 
         except Exception as e:
+            if client is not None:
+                client.close()
             logger.error(f"❌ Failed to connect to Qdrant at {settings.QDRANT_URL}: {type(e).__name__}: {str(e)}")
             raise
 
@@ -124,6 +142,7 @@ class VectorDB:
                         time.sleep(2)
                     else:
                         logger.info(f"Collection {self.collection_name} already exists. Skipping recreation.")
+                        self.create_required_payload_indexes()
                         return
                 
                 # Create new collection with dynamic embedding size
@@ -131,6 +150,7 @@ class VectorDB:
                     collection_name=self.collection_name,
                     vectors_config=VectorParams(size=embedding_size, distance=Distance.COSINE)
                 )
+                self.create_required_payload_indexes()
                 logger.info(f"Successfully created collection: {self.collection_name} with embedding size: {embedding_size}")
                 return
                 
@@ -143,6 +163,18 @@ class VectorDB:
                 else:
                     logger.error(f"Failed to create collection after {max_retries} attempts: {str(e)}")
                     raise
+
+    def create_required_payload_indexes(self):
+        """Create payload indexes required by server-side retrieval filters."""
+        if self.collection_name != "faq_collection":
+            return
+        self.client.create_payload_index(
+            collection_name=self.collection_name,
+            field_name="type",
+            field_schema=PayloadSchemaType.KEYWORD,
+            wait=True,
+        )
+        logger.info("Ensured keyword payload index faq_collection.type")
                     
     def get_embedding_dimensions(self):
         """Determine the embedding dimensions based on the model being used"""
@@ -269,7 +301,7 @@ class VectorDB:
                 logger.warning(f"Retrying in {delay} seconds...")
                 await asyncio.sleep(delay)
 
-    async def process_chunk(self, chunk, metadata, session):
+    async def process_chunk(self, chunk, metadata, session, point_id=None):
         # All callers must split oversized content before requesting an embedding.
         # Failing here is preferable to silently dropping knowledge-base content.
         max_length = 2048
@@ -292,7 +324,7 @@ class VectorDB:
         try:
             embedding = await self.generate_embedding_async(chunk, session)
             return PointStruct(
-                id=str(uuid.uuid4()),
+                id=point_id or str(uuid.uuid4()),
                 vector=embedding,
                 payload={
                     "content": chunk,
@@ -500,8 +532,7 @@ class VectorDB:
         logger.info(f"✅ Finished indexing {self.collection_name}. Total documents indexed: {total_indexed}")
 
     async def index_faq_docs(self):
-        # The FAQ knowledge base is fully local. Every Markdown file in this
-        # directory is indexed; no network download or remote fallback is used.
+        """Index static FAQ/policy files as small children linked to parents."""
         local_faq_dir = PROJECT_ROOT / "faq_documents"
         local_markdown_files = sorted(local_faq_dir.glob("*.md"))
         if not local_markdown_files:
@@ -509,88 +540,61 @@ class VectorDB:
                 f"No Markdown FAQ documents found in {local_faq_dir}"
             )
 
-        local_sections = []
+        local_sources = []
         for markdown_file in local_markdown_files:
             content = markdown_file.read_text(encoding="utf-8").strip()
             if content:
-                local_sections.append(
-                    f"## Local document: {markdown_file.stem}\n\n{content}"
+                local_sources.append(
+                    (str(markdown_file.relative_to(PROJECT_ROOT)), content)
                 )
 
-        if not local_sections:
+        if not local_sources:
             raise ValueError(
                 f"All Markdown FAQ documents in {local_faq_dir} are empty"
             )
 
-        faq_text = "\n\n".join(local_sections)
         logger.info(
-            f"📚 Loaded {len(local_sections)} local Markdown FAQ documents "
+            f"📚 Loaded {len(local_sources)} local Markdown FAQ documents "
             f"from {local_faq_dir}: "
             f"{[path.name for path in local_markdown_files]}"
         )
 
-        # Split the FAQ into documents first by headers
-        # 按 Markdown 二级标题切分 FAQ
-        initial_docs = [txt.strip() for txt in re.split(r"(?=\n##)", faq_text) if txt.strip()]
-        logger.info(f"📋 Initial split FAQ into {len(initial_docs)} sections")
-        
-        # Keep a safety margin below process_chunk's 2048-character guard. The
-        # overlap retains context across adjacent chunks without discarding text.
-        max_chunk_size = 1900
-        chunk_overlap = 100
-        docs = []
+        child_documents = build_faq_parent_child_documents(local_sources)
+        if not child_documents:
+            raise ValueError("FAQ parent/child chunking produced no documents")
 
-        for i, doc_content in enumerate(initial_docs):
-            logger.debug(f"Processing section {i+1}: {len(doc_content)} chars")
-
-            valid_chunks = split_text_for_embedding(
-                doc_content,
-                chunk_size=max_chunk_size,
-                chunk_overlap=chunk_overlap,
-            )
-            docs.extend({"page_content": chunk} for chunk in valid_chunks)
-
-            if len(valid_chunks) > 1:
-                logger.info(
-                    f"Section {i+1} ({len(doc_content)} chars) split into "
-                    f"{len(valid_chunks)} overlapping chunks"
-                )
-        
-        logger.info(f"📋 Final split FAQ into {len(docs)} documents (after aggressive size optimization)")
-        
-        # Log document size statistics and perform final validation
-        if docs:
-            doc_lengths = [len(doc["page_content"]) for doc in docs]
-            logger.info(f"📏 Document length stats: min={min(doc_lengths)}, max={max(doc_lengths)}, avg={sum(doc_lengths)//len(doc_lengths)}")
-            
-            sample_doc = docs[0]["page_content"][:200] + "..." if len(docs[0]["page_content"]) > 200 else docs[0]["page_content"]
-            logger.info(f"📖 Sample document: {sample_doc}")
-            
-            # RecursiveCharacterTextSplitter should guarantee this. Fail loudly
-            # if that contract ever changes instead of silently truncating data.
-            oversized_docs = [
-                i for i, doc in enumerate(docs)
-                if len(doc["page_content"]) > max_chunk_size
-            ]
-            if oversized_docs:
-                lengths = [len(docs[i]["page_content"]) for i in oversized_docs]
-                raise RuntimeError(
-                    "FAQ chunking produced oversized documents at indexes "
-                    f"{oversized_docs} with lengths {lengths}"
-                )
-
-            logger.info(
-                f"✅ All documents are within the {max_chunk_size}-character "
-                f"chunk limit with {chunk_overlap}-character overlap"
-            )
-
-        logger.info(f"🤖 Starting embedding generation for {len(docs)} FAQ documents (all guaranteed <= 2048 chars)...")
+        parent_count = len({doc["parent_id"] for doc in child_documents})
+        logger.info(
+            f"📋 Built {parent_count} FAQ parent documents and "
+            f"{len(child_documents)} child documents"
+        )
+        logger.info(
+            f"🤖 Starting embedding generation for {len(child_documents)} "
+            "FAQ child documents..."
+        )
         
         async with aiohttp.ClientSession() as session:
-            tasks = [self.process_chunk(doc["page_content"], {"type": "faq"}, session) for doc in docs]
+            tasks = []
+            for document in child_documents:
+                metadata = {
+                    key: value
+                    for key, value in document.items()
+                    if key not in {"id", "content"}
+                }
+                tasks.append(
+                    self.process_chunk(
+                        document["content"],
+                        metadata,
+                        session,
+                        point_id=document["id"],
+                    )
+                )
 
             try:
-                points = await tqdm_asyncio.gather(*tasks, desc="Generating embeddings for FAQ documents")
+                points = await tqdm_asyncio.gather(
+                    *tasks,
+                    desc="Generating embeddings for FAQ child documents",
+                )
                 logger.info(f"✅ Successfully generated {len([p for p in points if p is not None])} embeddings")
             except Exception as e:
                 logger.error(f"💥 Error during embedding generation: {str(e)}")
@@ -743,6 +747,34 @@ class VectorDB:
             with_payload=with_payload
         )
         return search_result
+
+    def search_faq_hybrid(
+        self,
+        query,
+        limit=2,
+        dense_limit=12,
+        bm25_limit=12,
+        rrf_k=60,
+    ):
+        """Run FAQ-only Dense/BM25 retrieval and return parent contexts."""
+        if self.table_name != "faq" or self.collection_name != "faq_collection":
+            raise ValueError("Hybrid parent/child retrieval is only available for FAQ")
+
+        from .faq_retriever import FAQHybridRetriever
+
+        if self._faq_hybrid_retriever is None:
+            self._faq_hybrid_retriever = FAQHybridRetriever(
+                client=self.client,
+                collection_name=self.collection_name,
+                embedding_function=generate_embedding,
+            )
+        return self._faq_hybrid_retriever.search(
+            query,
+            limit=limit,
+            dense_limit=dense_limit,
+            bm25_limit=bm25_limit,
+            rrf_k=rrf_k,
+        )
 
 if __name__ == "__main__":
     vectordb = VectorDB("example_table", "example_collection")

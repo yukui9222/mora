@@ -1,6 +1,5 @@
 from typing import Literal
 from langgraph.graph import StateGraph, START, END
-from langgraph.checkpoint.memory import MemorySaver
 from langgraph.prebuilt import tools_condition
 from langchain_core.runnables import RunnableConfig
 from langchain_core.messages import HumanMessage
@@ -12,13 +11,14 @@ from langchain_core.messages import HumanMessage
 from customer_support_chat.app.core.humanloop_manager import humanloop_adapter
 
 from customer_support_chat.app.core.state import State
+from customer_support_chat.app.core.settings import get_settings
+from customer_support_chat.app.services.memory.checkpointer import create_checkpointer
+from customer_support_chat.app.services.memory.runtime import MemoryRuntime
 from customer_support_chat.app.core.logger import logger
 from customer_support_chat.app.services.utils import (
   create_tool_node_with_fallback,
-  flight_info_to_string,
   create_entry_node,
 )
-from customer_support_chat.app.services.tools.flights import fetch_user_flight_information
 # Import guardrail agents
 from customer_support_chat.app.services.guardrails.guardrail_agents import (
     jailbreak_guardrail_agent,
@@ -90,14 +90,12 @@ from customer_support_chat.app.services.assistants.excursion_assistant import (
 
 # Initialize the graph
 builder = StateGraph(State)
-
-def user_info(state: State, config: RunnableConfig):
-  # Fetch user flight information
-  flight_info = fetch_user_flight_information.invoke(input={}, config=config)
-  user_info_str = flight_info_to_string(flight_info)
-  return {"user_info": user_info_str}
-
-builder.add_node("fetch_user_info", user_info)
+memory_runtime = MemoryRuntime(get_settings(), llm)
+memory_recall_node, memory_finalize_node = memory_runtime.nodes()
+builder.add_node("memory_recall", memory_recall_node)
+builder.add_node("memory_finalize", memory_finalize_node)
+builder.add_edge("memory_recall", "primary_assistant")
+builder.add_edge("memory_finalize", END)
 
 # --- Security Guardrail Node ---
 def guardrail_check(state: State, config: RunnableConfig):
@@ -145,13 +143,12 @@ def guardrail_check(state: State, config: RunnableConfig):
 builder.add_node("guardrail_check", guardrail_check)
 
 # --- Graph Edges ---
-builder.add_edge(START, "fetch_user_info")
-builder.add_edge("fetch_user_info", "guardrail_check")
+builder.add_edge(START, "guardrail_check")
 
 # Flight Booking Assistant
 builder.add_node(
   "enter_update_flight",
-  create_entry_node("Flight Updates & Booking Assistant", "update_flight"),
+  create_entry_node("Flight Assistant", "update_flight"),
 )
 builder.add_node("update_flight", flight_booking_assistant)
 builder.add_edge("enter_update_flight", "update_flight")
@@ -233,7 +230,10 @@ def route_woocommerce_tools(state: State) -> Literal["woocommerce", "primary_ass
         return "woocommerce"
 
 builder.add_conditional_edges("woocommerce_safe_tools", route_woocommerce_tools)
-builder.add_conditional_edges("woocommerce", route_woocommerce)
+builder.add_conditional_edges("woocommerce", route_woocommerce, {
+    "woocommerce_safe_tools": "woocommerce_safe_tools",
+    "primary_assistant": "primary_assistant", END: "memory_finalize",
+})
 
 # Form Submission Assistant
 builder.add_node(
@@ -261,7 +261,10 @@ def route_form_submission_tools(state: State) -> Literal["form_submission", "pri
     return "primary_assistant" if should_route_to_primary(state) else "form_submission"
 
 builder.add_conditional_edges("form_submission_safe_tools", route_form_submission_tools)
-builder.add_conditional_edges("form_submission", route_form_submission)
+builder.add_conditional_edges("form_submission", route_form_submission, {
+    "form_submission_safe_tools": "form_submission_safe_tools",
+    "primary_assistant": "primary_assistant", END: "memory_finalize",
+})
 
 # Blog Search Assistant
 builder.add_node(
@@ -289,11 +292,18 @@ def route_blog_search_tools(state: State) -> Literal["blog_search", "primary_ass
     return "primary_assistant" if should_route_to_primary(state) else "blog_search"
 
 builder.add_conditional_edges("blog_search_safe_tools", route_blog_search_tools)
-builder.add_conditional_edges("blog_search", route_blog_search)
+builder.add_conditional_edges("blog_search", route_blog_search, {
+    "blog_search_safe_tools": "blog_search_safe_tools",
+    "primary_assistant": "primary_assistant", END: "memory_finalize",
+})
 
 builder.add_conditional_edges("update_flight_safe_tools", route_update_flight_tools)
 builder.add_conditional_edges("update_flight_sensitive_tools", route_update_flight_tools)
-builder.add_conditional_edges("update_flight", route_update_flight)
+builder.add_conditional_edges("update_flight", route_update_flight, {
+    "update_flight_safe_tools": "update_flight_safe_tools",
+    "update_flight_sensitive_tools": "update_flight_sensitive_tools",
+    "primary_assistant": "primary_assistant", END: "memory_finalize",
+})
 
 # Car Rental Assistant
 builder.add_node(
@@ -328,7 +338,11 @@ def route_book_car_rental(state: State) -> Literal[
 
 builder.add_conditional_edges("book_car_rental_safe_tools", route_car_rental_tools)
 builder.add_conditional_edges("book_car_rental_sensitive_tools", route_car_rental_tools)
-builder.add_conditional_edges("book_car_rental", route_book_car_rental)
+builder.add_conditional_edges("book_car_rental", route_book_car_rental, {
+    "book_car_rental_safe_tools": "book_car_rental_safe_tools",
+    "book_car_rental_sensitive_tools": "book_car_rental_sensitive_tools",
+    "primary_assistant": "primary_assistant", END: "memory_finalize",
+})
 
 # Hotel Booking Assistant
 builder.add_node(
@@ -363,7 +377,11 @@ def route_book_hotel(state: State) -> Literal[
 
 builder.add_conditional_edges("book_hotel_safe_tools", route_hotel_tools)
 builder.add_conditional_edges("book_hotel_sensitive_tools", route_hotel_tools)
-builder.add_conditional_edges("book_hotel", route_book_hotel)
+builder.add_conditional_edges("book_hotel", route_book_hotel, {
+    "book_hotel_safe_tools": "book_hotel_safe_tools",
+    "book_hotel_sensitive_tools": "book_hotel_sensitive_tools",
+    "primary_assistant": "primary_assistant", END: "memory_finalize",
+})
 
 # Excursion Assistant
 builder.add_node(
@@ -398,7 +416,11 @@ def route_book_excursion(state: State) -> Literal[
 
 builder.add_conditional_edges("book_excursion_safe_tools", route_excursion_tools)
 builder.add_conditional_edges("book_excursion_sensitive_tools", route_excursion_tools)
-builder.add_conditional_edges("book_excursion", route_book_excursion)
+builder.add_conditional_edges("book_excursion", route_book_excursion, {
+    "book_excursion_safe_tools": "book_excursion_safe_tools",
+    "book_excursion_sensitive_tools": "book_excursion_sensitive_tools",
+    "primary_assistant": "primary_assistant", END: "memory_finalize",
+})
 
 # Primary Assistant
 builder.add_node("primary_assistant", primary_assistant)
@@ -457,13 +479,13 @@ builder.add_conditional_edges(
       "enter_form_submission": "enter_form_submission", # New edge
       "enter_blog_search": "enter_blog_search", # New edge
       "primary_assistant_tools": "primary_assistant_tools",
-      END: END,
+      END: "memory_finalize",
   },
 )
 builder.add_edge("primary_assistant_tools", "primary_assistant")
 
 # Route from guardrail check to primary assistant
-builder.add_edge("guardrail_check", "primary_assistant")
+builder.add_edge("guardrail_check", "memory_recall")
 
 # Compile the graph with interrupts
 interrupt_nodes = [
@@ -474,7 +496,7 @@ interrupt_nodes = [
   # No interrupts needed for new assistants as they don't have sensitive operations
 ]
 
-memory = MemorySaver()
+memory = create_checkpointer(get_settings())
 multi_agentic_graph = builder.compile(
   checkpointer=memory,
   interrupt_before=interrupt_nodes,

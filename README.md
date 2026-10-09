@@ -1,173 +1,172 @@
-# LangGraph Multi-Agent Travel Assistant
+# MORA
 
-基于 **LangChain、LangGraph、Qdrant 与 SQLite** 构建的多智能体 RAG 客服系统。项目以旅行服务为主要场景，由主助手理解用户需求并将任务委派给航班、酒店、租车、行程等专业助手，同时支持 WooCommerce 商品/订单查询、表单提交与博客检索。
+**Multi-agent Orchestration & Retrieval Assistant**
 
-系统不仅能够回答问题，还能调用真实工具完成查询、预订、改期和取消。对于会修改业务数据的敏感操作，LangGraph 会在执行前暂停工作流，等待用户明确批准。
+多智能体协作的智能服务助手，基于 **LangChain、LangGraph、Redis、ChromaDB、Qdrant 与 SQLite** 构建。
 
+项目以旅行服务为主要场景，支持航班查询与改签、酒店与租车预订、行程推荐及政策问答，并可对接 WooCommerce、联系表单与博客。主助手负责理解需求和分配任务，专业助手通过工具完成业务操作；预订、修改、取消等旅行写操作须经用户确认。
 
-## 1. 项目简介
-
-传统客服机器人常把问答、业务判断与数据操作交给同一个 Agent，容易出现工具选择混乱、复杂任务不稳定以及敏感操作缺少控制等问题。本项目将客服流程拆分为一个负责统筹的主助手和多个职责单一的专业助手，并使用 LangGraph 将它们组织成可路由、可暂停、可恢复的有状态工作流。
-
-系统覆盖以下场景：
-
-- 航班信息查询、改签与取消；
-- 酒店搜索、预订、修改、取消和库存查询；
-- 租车搜索、预订、修改与取消；
-- 目的地行程推荐、预订、修改与取消；
-- 基于 FAQ 知识库的政策问答；
-- WooCommerce 商品与订单查询；
-- 联系表单提交与 WordPress 博客检索；
-- CLI 与 Web 两种交互方式，以及 Web 操作日志和审批弹窗。
-
-### 功能展示
+## 功能展示
 
 <p align="center">
-  <img src="./images/功能演示.png" alt="多智能体客服功能演示" width="49%" />
-  <img src="./images/审批示例.png" alt="敏感操作审批示例" width="49%" />
+  <img src="./images/功能演示.png" alt="MORA 多智能体服务演示" width="49%" />
+  <img src="./images/审批示例.png" alt="MORA 敏感操作审批" width="49%" />
 </p>
 
-## 2. 项目创新与功能
+## 核心功能
 
-### 2.1 主助手编排领域专家
+- **多智能体编排**：主助手委派航班、酒店、租车、行程、电商、表单和博客任务，专业助手完成后返回结果，支持跨业务请求。
+- **结构化业务查询**：酒店与航班直接查询 SQLite，常规搜索使用参数化 SQL，复杂统计使用受限只读 text-to-SQL；个人预订按会话乘客 ID 查询。
+- **按日期计算酒店库存**：按入住期间的有效预订计算每晚剩余房量，库存检查与预订写入在同一事务中执行，避免并发超订。
+- **FAQ 混合检索**：Markdown 知识库按标题构建父子文档，结合 Dense、BM25 与 RRF 排名融合，再回溯父文档生成回答。租车与行程采用 Qdrant 召回后回查 SQLite。
+- **动态任务 Skill**：专业助手按领域与关键词加载 `skills/*/SKILL.md`，支持文件更新；进行中的任务保留原版本。详见 [Skill 使用说明](skills/README.md)。
+- **敏感操作审批**：LangGraph 在旅行写工具执行前暂停并保存检查点，批准后恢复，拒绝则跳过写入。
+- **分层记忆**：Redis 保存会话与审批状态，默认保留 24 小时；ChromaDB 保存跨会话摘要与用户偏好。消息达到阈值后压缩，并保留工具调用与结果的完整配对。
+- **CLI 与 Web 交互**：支持命令行对话、Web 操作日志和审批弹窗，可选接入 LangSmith 追踪模型与工具调用。
 
-主助手负责理解意图、完成通用查询，并通过结构化 tool call 将专业任务交给对应助手。每个专业助手拥有独立 Prompt、工具集合和路由规则，可以按同一模式继续扩展新业务。
-
-| 助手 | 主要能力 | 写操作确认 |
-| --- | --- | --- |
-| Primary Assistant | 通用问答、航班搜索、政策查询、任务委派 | 不直接执行旅行写操作 |
-| Flight Assistant | 航班查询、改签、取消 | 需要 |
-| Hotel Assistant | 酒店搜索、预订、修改、取消、库存查询 | 需要 |
-| Car Rental Assistant | 租车搜索、预订、修改、取消 | 需要 |
-| Excursion Assistant | 行程推荐、预订、修改、取消 | 需要 |
-| WooCommerce Assistant | 商品和订单查询 | 不需要 |
-| Form Assistant | 收集并提交联系表单 | 不需要 |
-| Blog Assistant | 搜索博客文章 | 不需要 |
-
-### 2.2 Qdrant 召回与 SQLite 实时回查
-
-酒店、航班、租车和行程等数据会被业务工具持续修改。如果直接把 Qdrant payload 当作最终结果，预订或取消后可能仍读到旧状态。本项目将检索流程改为：
-
-```text
-自然语言查询
-  -> Qdrant 召回候选 ID 与相似度
-  -> 按 ID 回查 SQLite
-  -> 使用最新库存、日期、状态和详情重建结果
-  -> Assistant 基于最新事实生成回复
-```
-
-Qdrant 保存适合语义检索的稳定字段，SQLite 是动态业务状态的唯一事实来源。因此，修改预订状态、库存或日期后无需重新生成向量；只有稳定检索字段变化或 collection 被重建时才需要重新向量化。
-
-### 2.3 敏感工具执行前中断
-
-查询工具可以直接执行，预订、改期和取消等写工具则被放入敏感 ToolNode。工作流通过 `interrupt_before` 在执行前保存检查点并暂停：用户批准后从原位置恢复，拒绝时写入对应 `ToolMessage`，让助手根据反馈继续处理。
-
-### 2.4 输入护栏与可观察性
-
-- 每轮业务处理前执行越狱检测和业务相关性检查；
-- 可选接入 LangSmith，观察模型调用、工具调用、路由与异常；
-- Web 界面展示对话、工具操作日志和敏感动作审批状态；
-- 工具异常通过 fallback 转换成 `ToolMessage`，方便模型修正参数。
-
-> 当前边界：旅行写操作的用户确认已由 LangGraph 中断机制生效；越狱与相关性检测仍属于 LLM 软护栏，其中相关性检查只记录告警；GoHumanLoop 管理员二次审批是可选预留能力，当前没有包裹实际写工具。生产部署前还应增加身份认证、权限校验、强制输入阻断和持久化检查点。
-
-### 2.5 本地 RAG 知识库
-
-向量化模块会为 FAQ、航班、酒店、租车和行程建立独立 Qdrant collection。FAQ 索引直接读取 `faq_documents/*.md`，无需在线下载远程文档；业务扩展则可以通过环境变量对接 WooCommerce、表单和博客 API。
-
-## 3. 架构概览
+## 架构
 
 ```mermaid
 flowchart TD
-    U[用户] --> UI[CLI / FastAPI Web]
-    UI --> INFO[读取用户信息]
-    INFO --> G[Guardrail 检查]
-    G --> P[Primary Assistant]
+    U["CLI / FastAPI Web"] --> G["输入检查与记忆召回"]
+    G --> P["主助手：需求理解与任务编排"]
+    P --> K["FAQ：Dense + BM25 + RRF"]
+    P --> A["旅行领域助手"]
+    P --> X["电商 / 表单 / 博客助手"]
 
-    P -->|航班| F[Flight Assistant]
-    P -->|酒店| H[Hotel Assistant]
-    P -->|租车| C[Car Rental Assistant]
-    P -->|行程| E[Excursion Assistant]
-    P -->|电商/表单/博客| X[External Assistants]
+    A --> R{"查询或写入"}
+    R -->|酒店 / 航班查询| DB["SQLite"]
+    R -->|租车 / 行程查询| Q["Qdrant 候选召回"]
+    Q --> DB
+    R -->|旅行写操作| H["等待用户确认"]
+    H -->|批准| DB
+    H -->|拒绝| A
 
-    F & H & C & E --> R{工具类型}
-    R -->|查询| SAFE[直接执行]
-    R -->|写入| HITL[暂停并等待用户确认]
-    HITL -->|批准| SQLW[写入 SQLite]
-    HITL -->|拒绝| BACK[反馈给 Assistant]
-
-    SAFE --> Q[Qdrant 语义召回]
-    Q --> DB[SQLite 最新数据回查]
-    DB --> RESP[生成回复]
-    SQLW --> RESP
-    X --> API[外部 REST API]
-    API --> RESP
+    K --> S["生成与汇总回复"]
+    DB --> S
+    X --> API["外部 REST API"]
+    API --> S
+    S --> M["ChromaDB：摘要与偏好归档"]
+    M --> C["Redis：会话检查点"]
 ```
 
-| 层级 | 技术/模块 | 职责 |
+| 模块 | 技术 | 职责 |
 | --- | --- | --- |
-| 交互层 | CLI、FastAPI、Jinja2 | 接收消息、展示回复、处理用户审批 |
-| Agent 层 | LangChain、OpenAI-compatible Model | Prompt 编排、结构化工具调用、回答生成 |
-| 工作流层 | LangGraph、MemorySaver | 状态管理、路由、检查点、中断与恢复 |
-| 检索层 | Qdrant、Embedding Model | FAQ 与业务数据的语义召回 |
-| 事实层 | SQLite | 航班、库存、日期和预订状态的最终来源 |
-| 集成层 | WooCommerce / WordPress / Form API | 电商与内容业务扩展 |
+| 交互 | FastAPI、Jinja2、CLI | 对话、操作日志与用户审批 |
+| 智能体 | LangChain、兼容 OpenAI 的模型 API | 任务委派、Skill 注入与工具调用 |
+| 工作流 | LangGraph、Redis | 路由、状态持久化、中断与恢复 |
+| 长期记忆 | ChromaDB | 会话摘要、用户画像与记忆召回 |
+| 检索 | Qdrant、Dense、BM25、RRF | FAQ 混合检索、租车与行程召回 |
+| 业务数据 | SQLite | 实时查询、预订管理与酒店库存 |
+
+### 项目结构
 
 ```text
 .
-├── customer_support_chat/   # LangGraph 主图、Assistants、Tools、CLI
-├── vectorizer/              # 文档切块、Embedding、Qdrant 索引
-├── web_app/                 # FastAPI Web 界面与用户审批
-├── faq_documents/           # 本地 Markdown RAG 知识库
-├── tests/                   # 图拓扑、数据一致性和交互契约测试
-├── images/                  # README 功能展示图片
-├── docker-compose.yml       # 本地 Qdrant 服务
-└── pyproject.toml           # Python 依赖与项目配置
+├── customer_support_chat/   # 主工作流、专业助手、工具与 CLI
+├── vectorizer/              # 文档切块与 Qdrant 索引
+├── web_app/                 # Web 界面与审批交互
+├── faq_documents/           # Markdown 知识库
+├── skills/                  # 任务流程与使用说明
+├── evaluation/              # 评测用例、单 Agent 基线与报告
+├── scripts/                 # 数据迁移与演示日期调整
+├── tests/                   # 工作流、检索与数据一致性测试
+├── images/                  # 功能截图
+├── .env.example             # 环境变量示例
+├── docker-compose.yml       # Qdrant 与 Redis 服务
+└── pyproject.toml           # Python 依赖
 ```
 
-## 4. 复现指令
+## 快速开始
 
-### 4.1 环境要求
+### 1. 环境要求
 
-- Python 3.12
-- Poetry
-- Docker 与 Docker Compose
-- 支持 Tool Calling 和结构化输出的 OpenAI-compatible Chat API
-- 支持 `text-embedding-3-small` 的 Embedding API
+- Python 3.12、Poetry、Docker 与 Docker Compose。
+- 支持 Tool Calling 和结构化输出的兼容 OpenAI 的对话 API。
+- 支持 `text-embedding-3-small` 的 Embedding API。
 
-### 4.2 克隆并安装
+### 2. 安装
 
 ```bash
-git clone https://github.com/yukui9222/langgraph-multi-agent-travel-assistant.git
-cd langgraph-multi-agent-travel-assistant
+git clone https://github.com/yukui9222/langgraph-multi-agent-travel-assistant.git mora
+cd mora
 poetry install
+cp .env.example .env
 ```
 
-### 4.3 配置环境变量
+### 3. 配置
 
-在项目根目录创建不会提交到 Git 的 `.env`：
+编辑项目根目录的 `.env`，填写 API 配置：
 
 ```dotenv
-# 对话模型
 OPENAI_API_KEY=your_chat_api_key
 OPENAI_BASE_URL=https://api.openai.com/v1
 OPENAI_MODEL=gpt-4o-mini
-MAX_TOKENS=1000
 
-# Embedding；未设置 EMBEDDING_API_KEY 时会使用 OPENAI_API_KEY
-EMBEDDING_API_KEY=your_embedding_api_key
-EMBEDDING_BASE_URL=https://api.openai.com/v1
+# 留空时沿用对话 API 的密钥与地址
+EMBEDDING_API_KEY=
+EMBEDDING_BASE_URL=
 
-# 本地 Qdrant
 QDRANT_URL=http://localhost:6333
-QDRANT_KEY=
-
-# 数据与索引
+REDIS_URL=redis://localhost:6379/0
 SQLITE_DB_PATH=./customer_support_chat/data/travel2.sqlite
-RECREATE_COLLECTIONS=False
+CHROMA_MEMORY_PATH=./customer_support_chat/data/chroma_memory
 ```
 
-可选外部集成：
+记忆阈值、TTL 等配置见 [.env.example](.env.example)。当前输入护栏固定使用 `gpt-4o-mini`，所选 API 需支持该模型。`.env` 已被 Git 忽略，请勿提交真实密钥。
+
+### 4. 启动服务与构建索引
+
+在项目根目录执行：
+
+```bash
+docker compose up -d qdrant redis
+poetry run python -m vectorizer.app.main
+```
+
+Qdrant 控制台：[localhost:6333/dashboard](http://localhost:6333/dashboard)。Redis 使用 AOF 与独立 volume 持久化，ChromaDB 使用本地目录存储。
+
+从旧版 FAQ 索引升级时，首次构建需设置 `RECREATE_COLLECTIONS=True`；完成后恢复为 `False`。
+
+### 5. 启动 CLI
+
+```bash
+poetry run python -m customer_support_chat.app.main
+```
+
+默认演示乘客 ID 为 `5102 899977`。输入 `q`、`quit` 或 `exit` 退出；敏感操作输入 `y` 批准，其他输入视为拒绝。
+
+### 6. 启动 Web
+
+以下命令从项目根目录执行，Web 使用独立的 Poetry 环境：
+
+```bash
+mkdir -p web_app/app/static
+cd web_app
+poetry install --no-root
+poetry run pip install -e ..
+
+SQLITE_DB_PATH=../customer_support_chat/data/travel2.sqlite \
+CHROMA_MEMORY_PATH=../customer_support_chat/data/chroma_memory \
+poetry run uvicorn app.main:app --reload --host 127.0.0.1 --port 8012
+```
+
+访问 [localhost:8012](http://localhost:8012)。停止 Web 后执行 `cd ..` 返回项目根目录。
+
+### 7. 停止服务
+
+在项目根目录执行：
+
+```bash
+docker compose down
+```
+
+### 可选配置
+
+<details>
+<summary>外部业务接口与 LangSmith</summary>
+
+在根目录 `.env` 中按需添加：
 
 ```dotenv
 WOOCOMMERCE_API_URL=https://your-store.example.com
@@ -176,59 +175,56 @@ WOOCOMMERCE_CONSUMER_SECRET=your_consumer_secret
 BLOG_SEARCH_API_URL=https://your-store.example.com/wp-json/wp/v2/posts
 FORM_SUBMISSION_API_URL=https://your-service.example.com/form
 
-# 可选管理员审批适配器
-GOHUMANLOOP_API_KEY=your_gohumanloop_api_key
-GOHUMANLOOP_API_URL=http://127.0.0.1:9800/api
-
-# 可选 LangSmith 可观察性
 LANGCHAIN_TRACING_V2=true
 LANGCHAIN_API_KEY=your_langsmith_api_key
-LANGCHAIN_PROJECT=langgraph-multi-agent-travel-assistant
+LANGCHAIN_PROJECT=mora
 ```
 
-`.env` 已被 `.gitignore` 忽略，请勿提交任何真实密钥。第三方兼容接口需要支持 Tool Calling、结构化输出和所选模型；当前 Guardrail 固定使用 `gpt-4o-mini`。
+</details>
 
-### 4.4 启动 Qdrant 并构建索引
+<details>
+<summary>演示日期调整与旧数据库迁移</summary>
+
+在项目根目录执行。演示日期过期时，可将基准日期调整到当天，该命令会更新数据库中的日期：
 
 ```bash
-docker compose up -d qdrant
-poetry run python -m vectorizer.app.main
+poetry run python scripts/update_business_dates.py --base-date "$(date +%F)"
 ```
 
-Qdrant Dashboard：<http://localhost:6333/dashboard>
-
-### 4.5 启动命令行版本
+旧酒店数据库可通过以下命令迁移，脚本会自动备份并保留其他业务数据：
 
 ```bash
-poetry run python -m customer_support_chat.app.main
+poetry run python scripts/migrate_hotel_bookings.py
 ```
 
-默认演示乘客 ID 为 `5102 899977`。输入 `q`、`quit` 或 `exit` 退出；遇到敏感操作时输入 `y` 批准，输入其他内容则拒绝并反馈给助手。
+旧预订缺少乘客信息时，迁移后需人工补充归属；缺失日期或库存不合理时，脚本会停止迁移。
 
-### 4.6 启动 Web 版本
+</details>
 
-```bash
-mkdir -p web_app/app/static
-cd web_app
-poetry install
-poetry run pip install -e ..
-poetry run uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
-```
+## 测试与评测
 
-浏览器访问 <http://localhost:8000>。
-
-### 4.7 运行测试
-
-回到项目根目录：
+在项目根目录执行测试：
 
 ```bash
 poetry run python -m unittest discover -s tests -v
 ```
 
-### 4.8 停止本地服务
+评测需已配置模型 API 并构建索引：
 
 ```bash
-docker compose down
+# FAQ：BM25 / Dense / Hybrid RRF 检索对比
+poetry run python -m evaluation rag
+
+# 业务查询结果与 SQLite 动态状态的一致性
+poetry run python -m evaluation dynamic
+
+# 汇总端到端任务成功率、FAQ Recall@K 与动态状态一致率
+poetry run python -m evaluation all --k 2 --repeats 3
 ```
 
-> 本项目在 [liangdabiao/langgraph_multi-agent-rag-customer-support](https://github.com/liangdabiao/langgraph_multi-agent-rag-customer-support) 基础上进行二次开发，其上游基础框架来自 [ro-anderson/multi-agent-rag-customer-support](https://github.com/ro-anderson/multi-agent-rag-customer-support)。
+报告输出到 `evaluation/reports/`，动态状态与端到端写操作使用临时数据库副本。单 Agent 对照组与报告比较方法见 [评测说明](evaluation/README.md)。
+
+
+## 致谢
+
+MORA 在 [liangdabiao/langgraph_multi-agent-rag-customer-support](https://github.com/liangdabiao/langgraph_multi-agent-rag-customer-support) 基础上进行二次开发，上游基础框架来自 [ro-anderson/multi-agent-rag-customer-support](https://github.com/ro-anderson/multi-agent-rag-customer-support)。
