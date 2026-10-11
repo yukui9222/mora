@@ -1,6 +1,6 @@
 ---
 name: hotel-cancellation
-description: "取消当前用户的酒店预订"
+description: "取消当前用户已有的酒店预订，包括不再入住或退订；不用于仅询问退订政策、调整日期或新建预订"
 assistant: book_hotel
 keywords: ["cancel","cancellation","取消","退订","不住了","退房订单"]
 ---

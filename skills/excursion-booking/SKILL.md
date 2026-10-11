@@ -1,6 +1,6 @@
 ---
 name: excursion-booking
-description: "预订推荐行程"
+description: "预订推荐行程，包含查找和确认行程对象；不用于仅推荐景点、修改或取消已有行程"
 assistant: book_excursion
 keywords: ["book","reserve","预订","预定","预约","订行程"]
 exclude_keywords: ["cancel","cancellation","change","update","modify","取消","退订","改期","修改"]

@@ -8,6 +8,7 @@ from customer_support_chat.app.core.settings import get_settings
 from langchain_openai import ChatOpenAI
 from langchain_core.tools import tool
 from customer_support_chat.app.services.skills import SkillRuntime, get_skill_runtime
+from customer_support_chat.app.services.skills.runtime import SkillPreparationError
 from customer_support_chat.app.services.memory.context import memory_context_message
 
 settings = get_settings()
@@ -100,9 +101,12 @@ class Assistant:
         prepared = {}
         if self.assistant_name:
             runtime = self.skill_runtime or get_skill_runtime()
-            prepared = runtime.prepare(
-                self.assistant_name, state, self.completion_tools,
-            )
+            try:
+                prepared = runtime.context(self.assistant_name, state)
+            except SkillPreparationError as error:
+                # Defense in depth for direct calls or old/incomplete checkpoints.
+                # Neither the business model nor its tools run without a loaded workflow.
+                return {"messages": AIMessage(content=str(error))}
         invocation_state = {**state, **prepared}
         memory_message = memory_context_message(state)
         if memory_message is not None:

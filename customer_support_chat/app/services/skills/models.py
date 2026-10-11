@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypedDict
+from typing import Any, TypedDict
+from typing_extensions import NotRequired
 
 
 @dataclass(frozen=True)
@@ -24,3 +25,10 @@ class SkillSnapshot(TypedDict):
 class SkillSession(TypedDict):
     skills: list[SkillSnapshot]
     user_turn: str
+    delegation_id: NotRequired[str | None]
+
+
+class SkillDelegation(TypedDict):
+    assistant: str
+    args: dict[str, Any]
+    tool_call_id: str

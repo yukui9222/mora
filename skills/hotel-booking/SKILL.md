@@ -1,6 +1,6 @@
 ---
 name: hotel-booking
-description: "新建酒店预订"
+description: "新建酒店预订，包含选房、确认住宿日期和房间数；不用于已有预订的状态查询、修改或取消"
 assistant: book_hotel
 keywords: ["book","reserve","reservation","预订","预定","订房","订酒店","订一","订个","帮我订"]
 exclude_keywords: ["cancel","cancellation","change","modify","update","reschedule","取消","退订","改期","修改","改日期","改到","我的预订","我的预定","已预订","预订状态","预定状态","booking status","my booking","my reservation","酒店预订信息","酒店预定信息","预订记录","预定记录"]

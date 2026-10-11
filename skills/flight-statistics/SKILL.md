@@ -1,6 +1,6 @@
 ---
 name: flight-statistics
-description: "航班公开目录统计"
+description: "公开航班目录的数量、分组、平均等统计；不用于查询个人机票或执行变更"
 assistant: update_flight
 keywords: ["statistics","count","average","group by","统计","数量","分组","平均"]
 ---

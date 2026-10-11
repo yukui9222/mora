@@ -1,6 +1,6 @@
 ---
 name: flight-search
-description: "公开航班查询"
+description: "查询公开航班的航线、时刻或可选航班；不用于查询当前用户已有机票、改签或退票"
 assistant: update_flight
 keywords: ["search","find","schedule","available","查航班","找航班","时刻","航线","有什么航班"]
 exclude_keywords: ["cancel","取消","退票","改签","change","update"]

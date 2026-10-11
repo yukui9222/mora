@@ -54,6 +54,13 @@ def create_entry_node(assistant_name: str, new_dialog_state: str) -> Callable:
         return {
             "messages": tool_messages,
             "dialog_state": new_dialog_state,
+            "skill_delegation": {
+                "assistant": new_dialog_state,
+                "args": last_message.tool_calls[0].get("args", {})
+                if getattr(last_message, "tool_calls", None) else {},
+                "tool_call_id": tool_messages[0].tool_call_id,
+            },
+            "skill_preparation_error": None,
         }
     return entry_node
 

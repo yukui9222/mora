@@ -1,6 +1,6 @@
 ---
 name: hotel-search
-description: "酒店搜索与按日期查询房量"
+description: "搜索酒店目录、推荐酒店或按入住退房日期查询可用房量；不用于查询个人已有预订或执行预订变更"
 assistant: book_hotel
 keywords: ["search","find","available","availability","找酒店","查酒店","查找","推荐","空房","房量","库存","还有房","可用","剩余房间","剩余房量"]
 exclude_keywords: ["cancel","取消","退订","改期","修改","改日期","预订状态","预定状态","booking status","酒店预订信息","酒店预定信息","预订记录","预定记录"]

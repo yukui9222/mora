@@ -1,6 +1,6 @@
 ---
 name: blog-search
-description: "博客文章检索与结果展示"
+description: "检索博客文章并展示真实结果；包括收集检索主题，不用于旅行业务查询或预订变更"
 assistant: blog_search
 keywords: ["blog","article","博客","文章"]
 default: true

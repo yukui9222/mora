@@ -1,6 +1,6 @@
 ---
 name: form-submission
-description: "收集并确认联系表单"
+description: "收集联系表单信息并在用户确认后提交；包括补充字段，不用于商品订单或博客检索"
 assistant: form_submission
 keywords: ["form","submit","表单","提交","联系"]
 default: true

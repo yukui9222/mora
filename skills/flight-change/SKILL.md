@@ -1,6 +1,6 @@
 ---
 name: flight-change
-description: "已有机票改签"
+description: "将当前用户已有机票改签到其他航班，包括推迟或提前出行；不用于仅查航班或取消机票"
 assistant: update_flight
 keywords: ["change","update","modify","reschedule","改签","改期","改航班","修改","换航班","改到"]
 ---

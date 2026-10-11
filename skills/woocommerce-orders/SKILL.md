@@ -1,6 +1,6 @@
 ---
 name: woocommerce-orders
-description: "订单搜索与查询信息收集"
+description: "查询电商订单，先收集用户邮箱或姓名，缺少时由订单流程澄清；不用于商品搜索"
 assistant: woocommerce
 keywords: ["order","orders","订单"]
 ---

@@ -1,6 +1,6 @@
 ---
 name: flight-ticket-status
-description: "当前用户机票与预订状态"
+description: "查询当前用户已有机票、票号和预订状态；不用于搜索公开航班或执行改签退票"
 assistant: update_flight
 keywords: ["my ticket","my tickets","my flight","booking status","ticket status","我的机票","我的航班","机票状态","航班状态","预订状态","查机票","票号"]
 exclude_keywords: ["cancel","cancellation","change","update","modify","reschedule","取消","退票","改签","改期","修改"]

@@ -1,6 +1,6 @@
 ---
 name: car-cancellation
-description: "取消租车预订"
+description: "取消已有租车预订，包括不再租用车辆；不用于仅查询车辆、新建预订或修改日期"
 assistant: book_car_rental
 keywords: ["cancel","cancellation","取消","退订","不租了"]
 ---

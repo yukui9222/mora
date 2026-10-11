@@ -1,7 +1,7 @@
 from typing import Annotated, Literal, Optional
 from typing_extensions import NotRequired, TypedDict
 from langgraph.graph.message import AnyMessage, add_messages
-from customer_support_chat.app.services.skills.models import SkillSession
+from customer_support_chat.app.services.skills.models import SkillDelegation, SkillSession
 
 def update_dialog_stack(left: list[str], right: Optional[str]) -> list[str]:
     """Push or pop the dialog state stack."""
@@ -19,6 +19,8 @@ class State(TypedDict):
     memory_last_finalized_id: NotRequired[str]
     skill_sessions: NotRequired[dict[str, SkillSession]]
     active_skill_assistant: NotRequired[Optional[str]]
+    skill_delegation: NotRequired[SkillDelegation]
+    skill_preparation_error: NotRequired[Optional[str]]
     dialog_state: Annotated[
         list[
             Literal[

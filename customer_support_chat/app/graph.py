@@ -80,6 +80,8 @@ from customer_support_chat.app.services.assistants.excursion_assistant import (
   book_excursion_safe_tools,
   book_excursion_sensitive_tools,
 )
+from customer_support_chat.app.services.skills.nodes import create_skill_preparation_node, route_prepared_skill
+from customer_support_chat.app.services.skills.selection import create_skill_selector
 
 # Initialize HumanLoopManager and HumanloopAdapter for GoHumanLoop
 # humanloop_manager = DefaultHumanLoopManager(
@@ -96,6 +98,30 @@ builder.add_node("memory_recall", memory_recall_node)
 builder.add_node("memory_finalize", memory_finalize_node)
 builder.add_edge("memory_recall", "primary_assistant")
 builder.add_edge("memory_finalize", END)
+
+# All specialist handoffs must prepare a workflow before the business model runs.
+skill_completion_tools = {
+    "update_flight": {tool.name for tool in update_flight_sensitive_tools},
+    "book_hotel": {tool.name for tool in book_hotel_sensitive_tools},
+    "book_car_rental": {tool.name for tool in book_car_rental_sensitive_tools},
+    "book_excursion": {tool.name for tool in book_excursion_sensitive_tools},
+    "woocommerce": {"search_products", "search_orders"},
+    "form_submission": {"submit_form"},
+    "blog_search": {"search_blog_posts"},
+}
+builder.add_node("prepare_skill", create_skill_preparation_node(
+    create_skill_selector(llm), skill_completion_tools,
+))
+builder.add_conditional_edges("prepare_skill", route_prepared_skill, {
+    "update_flight": "update_flight",
+    "book_hotel": "book_hotel",
+    "book_car_rental": "book_car_rental",
+    "book_excursion": "book_excursion",
+    "woocommerce": "woocommerce",
+    "form_submission": "form_submission",
+    "blog_search": "blog_search",
+    "skill_preparation_failed": "memory_finalize",
+})
 
 # --- Security Guardrail Node ---
 def guardrail_check(state: State, config: RunnableConfig):
@@ -151,7 +177,7 @@ builder.add_node(
   create_entry_node("Flight Assistant", "update_flight"),
 )
 builder.add_node("update_flight", flight_booking_assistant)
-builder.add_edge("enter_update_flight", "update_flight")
+builder.add_edge("enter_update_flight", "prepare_skill")
 builder.add_node(
   "update_flight_safe_tools",
   create_tool_node_with_fallback(update_flight_safe_tools),
@@ -204,7 +230,7 @@ builder.add_node(
   create_entry_node("WooCommerce Assistant", "woocommerce"),
 )
 builder.add_node("woocommerce", woocommerce_assistant)
-builder.add_edge("enter_woocommerce", "woocommerce")
+builder.add_edge("enter_woocommerce", "prepare_skill")
 builder.add_node(
   "woocommerce_safe_tools",
   create_tool_node_with_fallback([search_products, search_orders, CompleteOrEscalate]), # Include WooCommerce tools
@@ -241,7 +267,7 @@ builder.add_node(
   create_entry_node("Form Submission Assistant", "form_submission"),
 )
 builder.add_node("form_submission", form_submission_assistant)
-builder.add_edge("enter_form_submission", "form_submission")
+builder.add_edge("enter_form_submission", "prepare_skill")
 builder.add_node(
   "form_submission_safe_tools",
   create_tool_node_with_fallback([submit_form, CompleteOrEscalate]), # Include form submission tool
@@ -272,7 +298,7 @@ builder.add_node(
   create_entry_node("Blog Search Assistant", "blog_search"),
 )
 builder.add_node("blog_search", blog_search_assistant)
-builder.add_edge("enter_blog_search", "blog_search")
+builder.add_edge("enter_blog_search", "prepare_skill")
 builder.add_node(
   "blog_search_safe_tools",
   create_tool_node_with_fallback([search_blog_posts, CompleteOrEscalate]), # Include blog search tool
@@ -311,7 +337,7 @@ builder.add_node(
   create_entry_node("Car Rental Assistant", "book_car_rental"),
 )
 builder.add_node("book_car_rental", car_rental_assistant)
-builder.add_edge("enter_book_car_rental", "book_car_rental")
+builder.add_edge("enter_book_car_rental", "prepare_skill")
 builder.add_node(
   "book_car_rental_safe_tools",
   create_tool_node_with_fallback(book_car_rental_safe_tools),
@@ -350,7 +376,7 @@ builder.add_node(
   create_entry_node("Hotel Booking Assistant", "book_hotel"),
 )
 builder.add_node("book_hotel", hotel_booking_assistant)
-builder.add_edge("enter_book_hotel", "book_hotel")
+builder.add_edge("enter_book_hotel", "prepare_skill")
 builder.add_node(
   "book_hotel_safe_tools",
   create_tool_node_with_fallback(book_hotel_safe_tools),
@@ -389,7 +415,7 @@ builder.add_node(
   create_entry_node("Trip Recommendation Assistant", "book_excursion"),
 )
 builder.add_node("book_excursion", excursion_assistant)
-builder.add_edge("enter_book_excursion", "book_excursion")
+builder.add_edge("enter_book_excursion", "prepare_skill")
 builder.add_node(
   "book_excursion_safe_tools",
   create_tool_node_with_fallback(book_excursion_safe_tools),

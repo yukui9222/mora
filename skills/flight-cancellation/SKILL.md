@@ -1,6 +1,6 @@
 ---
 name: flight-cancellation
-description: "取消当前用户机票"
+description: "取消当前用户已有机票或退票；不用于仅询问退票政策、改签或公开航班查询"
 assistant: update_flight
 keywords: ["cancel","cancellation","取消","退票","不飞了"]
 ---

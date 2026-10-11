@@ -1,6 +1,6 @@
 ---
 name: hotel-booking-status
-description: "查询当前用户酒店预订状态"
+description: "查询当前会话用户已有的酒店预订列表、入住退房日期和状态；不用于搜索可订房源或执行变更"
 assistant: book_hotel
 keywords: ["my booking","my reservation","my hotel","booking status","reservation status","我的酒店","我的预订","我的预定","预订状态","预定状态","酒店状态","订房状态","查预订","已预订","已订","酒店预订信息","酒店预定信息","预订记录","预定记录"]
 exclude_keywords: ["cancel","cancellation","change","modify","update","reschedule","取消","退订","改期","修改","改日期","改到"]

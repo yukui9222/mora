@@ -1,6 +1,6 @@
 ---
 name: car-booking
-description: "新建租车预订"
+description: "新建租车预订，包含选车和收集租车日期；不用于仅查询车辆、修改日期或取消租车"
 assistant: book_car_rental
 keywords: ["book","reserve","rent a car","预订","预定","订车","租一辆","租辆","帮我租"]
 exclude_keywords: ["cancel","cancellation","change","update","modify","取消","退订","改期","修改","改到","状态"]
