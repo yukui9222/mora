@@ -240,7 +240,3 @@ poetry run python -m evaluation all --k 2 --repeats 3
 报告输出到 `evaluation/reports/`，动态状态与端到端写操作使用临时数据库副本。单 Agent 对照组与报告比较方法见 [评测说明](evaluation/README.md)。
 
 当前 Skill 加载链路已通过模拟模型的离线回归验证，覆盖选择校验、加载失败拦截、快照复用与审批恢复；真实模型的 Skill 选择准确率需另行评测。
-
-## 致谢
-
-MORA 在 [liangdabiao/langgraph_multi-agent-rag-customer-support](https://github.com/liangdabiao/langgraph_multi-agent-rag-customer-support) 基础上进行二次开发，上游基础框架来自 [ro-anderson/multi-agent-rag-customer-support](https://github.com/ro-anderson/multi-agent-rag-customer-support)。
