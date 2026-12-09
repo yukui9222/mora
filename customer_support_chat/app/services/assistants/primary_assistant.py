@@ -19,7 +19,7 @@ from customer_support_chat.app.services.assistants.blog_search_assistant import 
 
 # Define task delegation tools
 class ToFlightBookingAssistant(BaseModel):
-    """Delegate flight searches, ticket/status queries, statistics, changes and cancellations."""
+    """Delegate flight searches, ticket/status queries, statistics, bookings, changes and cancellations."""
     request: str = Field(description="The user's flight request, known constraints and relevant context. Include missing information the flight assistant should clarify; do not invent it.")
 
 class ToBookCarRental(BaseModel):
@@ -82,7 +82,7 @@ def _required_hotel_status_handoff(state: State):
 primary_assistant_prompt = create_assistant_prompt(
     "You are the primary customer support assistant for Swiss Airlines. Understand the user's "
     "intent, clarify ambiguous business domains, delegate domain tasks and summarize results. "
-    "Delegate ALL flight searches, ticket/status queries, statistics, changes and cancellations "
+    "Delegate ALL flight searches, ticket/status queries, statistics, bookings, changes and cancellations "
     "to ToFlightBookingAssistant. Delegate ALL hotel searches, booking/status queries, statistics "
     "and booking operations to ToHotelBookingAssistant; all car rental queries/operations to "
     "ToBookCarRental; all excursion queries/operations to ToBookExcursion; product queries to "

@@ -1,5 +1,6 @@
 from vectorizer.app.vectordb.vectordb import VectorDB
 from customer_support_chat.app.core.settings import get_settings
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 from customer_support_chat.app.core.humanloop_manager import humanloop_adapter # Import the adapter
 import sqlite3
@@ -76,43 +77,53 @@ def search_car_rentals(
         })
     return rentals
 
+def _table_has_passenger_id(cursor: sqlite3.Cursor) -> bool:
+    return any(
+        row[1] == "passenger_id"
+        for row in cursor.execute("PRAGMA table_info(car_rentals)").fetchall()
+    )
+
+
 @tool
 # @humanloop_adapter.require_approval(execute_on_reject=False)
 async def book_car_rental(
     rental_id: int,
     start_date: Optional[Union[datetime, date, str]] = None,
     end_date: Optional[Union[datetime, date, str]] = None,
+    *,
+    config: Optional[RunnableConfig] = None,
     approval_result=None,
 ) -> str:
-    """Book a car rental by its ID, optionally updating the rental dates."""
-    # If approval is rejected, this function body won't execute.
-    # If approval is granted, approval_result will contain the approval details.
-    
+    """Book a car rental by its ID for the current passenger, optionally updating the rental dates."""
+    passenger_id = (config or {}).get("configurable", {}).get("passenger_id")
+
     conn = sqlite3.connect(db)
-    cursor = conn.cursor()
+    try:
+        cursor = conn.cursor()
+        updates = ["booked = 1"]
+        params: List[object] = []
+        if _table_has_passenger_id(cursor):
+            updates.append("passenger_id = ?")
+            params.append(passenger_id)
+        if start_date:
+            updates.append("start_date = ?")
+            params.append(_format_sql_date(start_date))
+        if end_date:
+            updates.append("end_date = ?")
+            params.append(_format_sql_date(end_date))
+        params.append(rental_id)
 
-    updates = ["booked = 1"]
-    params = []
-    if start_date:
-        updates.append("start_date = ?")
-        params.append(_format_sql_date(start_date))
-    if end_date:
-        updates.append("end_date = ?")
-        params.append(_format_sql_date(end_date))
-    params.append(rental_id)
-
-    cursor.execute(
-        f"UPDATE car_rentals SET {', '.join(updates)} WHERE id = ?",
-        params,
-    )
-    conn.commit()
-
-    if cursor.rowcount > 0:
-        conn.close()
-        return f"Car rental {rental_id} successfully booked."
-    else:
-        conn.close()
+        cursor.execute(
+            f"UPDATE car_rentals SET {', '.join(updates)} WHERE id = ?",
+            params,
+        )
+        conn.commit()
+        if cursor.rowcount > 0:
+            return f"Car rental {rental_id} successfully booked."
         return f"No car rental found with ID {rental_id}."
+    finally:
+        conn.close()
+
 
 @tool
 # @humanloop_adapter.require_approval(execute_on_reject=False)
@@ -120,51 +131,74 @@ async def update_car_rental(
     rental_id: int,
     start_date: Optional[Union[datetime, date]] = None,
     end_date: Optional[Union[datetime, date]] = None,
-    approval_result=None
+    *,
+    config: Optional[RunnableConfig] = None,
+    approval_result=None,
 ) -> str:
     """Update a car rental's start and end dates by its ID."""
-    # If approval is rejected, this function body won't execute.
-    # If approval is granted, approval_result will contain the approval details.
-    
+    passenger_id = (config or {}).get("configurable", {}).get("passenger_id")
+
     conn = sqlite3.connect(db)
-    cursor = conn.cursor()
-
-    if start_date:
-        cursor.execute(
-            "UPDATE car_rentals SET start_date = ? WHERE id = ?",
-            (_format_sql_date(start_date), rental_id),
-        )
-    if end_date:
-        cursor.execute(
-            "UPDATE car_rentals SET end_date = ? WHERE id = ?",
-            (_format_sql_date(end_date), rental_id),
-        )
-
-    conn.commit()
-
-    if cursor.rowcount > 0:
-        conn.close()
-        return f"Car rental {rental_id} successfully updated."
-    else:
-        conn.close()
+    try:
+        cursor = conn.cursor()
+        has_pid = _table_has_passenger_id(cursor) and bool(passenger_id)
+        updated = 0
+        if start_date:
+            if has_pid:
+                cursor.execute(
+                    "UPDATE car_rentals SET start_date = ? WHERE id = ? AND (passenger_id = ? OR passenger_id IS NULL)",
+                    (_format_sql_date(start_date), rental_id, passenger_id),
+                )
+            else:
+                cursor.execute(
+                    "UPDATE car_rentals SET start_date = ? WHERE id = ?",
+                    (_format_sql_date(start_date), rental_id),
+                )
+            updated += cursor.rowcount
+        if end_date:
+            if has_pid:
+                cursor.execute(
+                    "UPDATE car_rentals SET end_date = ? WHERE id = ? AND (passenger_id = ? OR passenger_id IS NULL)",
+                    (_format_sql_date(end_date), rental_id, passenger_id),
+                )
+            else:
+                cursor.execute(
+                    "UPDATE car_rentals SET end_date = ? WHERE id = ?",
+                    (_format_sql_date(end_date), rental_id),
+                )
+            updated += cursor.rowcount
+        conn.commit()
+        if updated > 0:
+            return f"Car rental {rental_id} successfully updated."
         return f"No car rental found with ID {rental_id}."
+    finally:
+        conn.close()
+
 
 @tool
 # @humanloop_adapter.require_approval(execute_on_reject=False)
-async def cancel_car_rental(rental_id: int, approval_result=None) -> str:
-    """Cancel a car rental by its ID."""
-    # If approval is rejected, this function body won't execute.
-    # If approval is granted, approval_result will contain the approval details.
-    
+async def cancel_car_rental(
+    rental_id: int,
+    *,
+    config: Optional[RunnableConfig] = None,
+    approval_result=None,
+) -> str:
+    """Cancel a car rental by its ID for the current passenger."""
+    passenger_id = (config or {}).get("configurable", {}).get("passenger_id")
+
     conn = sqlite3.connect(db)
-    cursor = conn.cursor()
-
-    cursor.execute("UPDATE car_rentals SET booked = 0 WHERE id = ?", (rental_id,))
-    conn.commit()
-
-    if cursor.rowcount > 0:
-        conn.close()
-        return f"Car rental {rental_id} successfully cancelled."
-    else:
-        conn.close()
+    try:
+        cursor = conn.cursor()
+        if _table_has_passenger_id(cursor) and passenger_id:
+            cursor.execute(
+                "UPDATE car_rentals SET booked = 0, passenger_id = NULL WHERE id = ? AND (passenger_id = ? OR passenger_id IS NULL)",
+                (rental_id, passenger_id),
+            )
+        else:
+            cursor.execute("UPDATE car_rentals SET booked = 0 WHERE id = ?", (rental_id,))
+        conn.commit()
+        if cursor.rowcount > 0:
+            return f"Car rental {rental_id} successfully cancelled."
         return f"No car rental found with ID {rental_id}."
+    finally:
+        conn.close()

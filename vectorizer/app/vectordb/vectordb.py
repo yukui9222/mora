@@ -187,9 +187,11 @@ class VectorDB:
                 logger.info(f"Using local embedding model with {embedding_size} dimensions")
                 return embedding_size
             else:
-                # For API embeddings, use standard OpenAI dimensions
-                # text-embedding-3-small: 1536, text-embedding-3-large: 3072, ada-002: 1536
-                return 1536
+                # Probe actual embedding dimension from the configured API model
+                sample = generate_embedding("dimension probe")
+                embedding_size = len(sample)
+                logger.info(f"Detected API embedding model ({settings.EMBEDDING_MODEL}) dimension: {embedding_size}")
+                return embedding_size
         except Exception as e:
             logger.warning(f"Could not determine embedding dimensions: {str(e)}")
             logger.info("Defaulting to 1536 dimensions")
@@ -253,8 +255,7 @@ class VectorDB:
             base_url = base_url[:-3]  # Remove /v1 from the end
         embedding_url = f"{base_url}/v1/embeddings"
         
-        # Use text-embedding-3-small consistently for 1536 dimensions
-        model = 'text-embedding-3-small'
+        model = settings.EMBEDDING_MODEL
         
         logger.info(f"Using embedding URL: {embedding_url}")
         logger.info(f"Using model: {model}")
@@ -642,9 +643,11 @@ class VectorDB:
         logger.info("Checking available models...")
         available_models = await self.get_available_models()
         
-        # Primary models to test (based on working models from memory)
+        # Primary models to test (configured model first)
         primary_models = [
-            "text-embedding-3-small",  # Priority model for api2d.net compatibility
+            settings.EMBEDDING_MODEL,
+            "text-embedding-v4",
+            "text-embedding-3-small",
             "text-embedding-3-large",
             "text-embedding-ada-002"
         ]
@@ -658,17 +661,16 @@ class VectorDB:
             "davinci"
         ]
         
-        # Combine models to try
+        # Combine models to try (configured model first)
         models_to_try = []
-        
-        # Add available models first if we got them
-        if available_models:
-            models_to_try.extend(available_models)
-            
-        # Add primary models
         for model in primary_models:
-            if model not in models_to_try:
+            if model and model not in models_to_try:
                 models_to_try.append(model)
+
+        if available_models:
+            for model in available_models:
+                if model not in models_to_try:
+                    models_to_try.append(model)
                 
         # Add fallback models
         for model in fallback_models:

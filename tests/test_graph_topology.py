@@ -44,6 +44,13 @@ class GraphTopologyTest(unittest.TestCase):
         )
         self.assertFalse(any("fetch_user_info" in edge for edge in edges))
 
+    def test_all_domain_entries_require_skill_preparation_before_business_execution(self):
+        edges = self.graph_edges("customer_support_chat/app/graph.py")
+        entries = {"enter_update_flight", "enter_book_hotel", "enter_book_car_rental", "enter_book_excursion",
+                   "enter_woocommerce", "enter_form_submission", "enter_blog_search"}
+        self.assertEqual({edge for edge in edges if edge[0] in entries},
+                         {(entry, "prepare_skill") for entry in entries})
+
 
 if __name__ == "__main__":
     unittest.main()

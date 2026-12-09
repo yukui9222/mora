@@ -12,6 +12,9 @@ from unittest.mock import patch
 import yaml
 
 from customer_support_chat.app.services.skills import SkillRegistry, SkillRuntime
+from customer_support_chat.app.services.skills.runtime import SkillPreparationError
+from customer_support_chat.app.services.skills.nodes import create_skill_preparation_node, route_prepared_skill
+from customer_support_chat.app.services.skills.selection import SkillSelection, create_skill_selector
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,89 +28,145 @@ def checkpoint(prepared):
     return {key: prepared[key] for key in ("skill_sessions", "active_skill_assistant")}
 
 
+def selection(*names, action="load", clarification=""):
+    return {"action": action, "skill_names": list(names), "clarification": clarification}
+
+
+class RecordingSelector:
+    """Scripted model output for offline control-flow tests, not an accuracy benchmark."""
+    def __init__(self, result, responses=()):
+        self.result = result
+        self.responses = list(responses)
+        self.payloads = []
+        self.configs = []
+
+    def invoke(self, inputs, config=None):
+        self.payloads.append(json.loads(inputs["selection_context"]))
+        self.configs.append(config)
+        result = self.responses.pop(0) if self.responses else self.result
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
 class DynamicSkillsTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.directory = Path(directory.name)
         self.registry = SkillRegistry(self.directory)
-        self.runtime = SkillRuntime(self.registry)
+        self.selector = RecordingSelector(selection("hotel-cancel"))
+        self.runtime = SkillRuntime(self.registry, selector=self.selector)
         self.write_skill("hotel-cancel", "取消流程 V1", ["取消", "cancel"])
         self.write_skill("hotel-book", "预订流程 V1", ["预订", "book"])
 
-    def write_skill(self, name, body, keywords, assistant="book_hotel", **metadata):
+    def write_skill(self, name, body, keywords=(), assistant="book_hotel", **metadata):
         path = self.directory / name / "SKILL.md"
         path.parent.mkdir(exist_ok=True)
         header = {"name": name, "description": name, "assistant": assistant,
-                  "keywords": keywords, **metadata}
+                  "keywords": list(keywords), **metadata}
         path.write_text("---\n" + yaml.safe_dump(header, allow_unicode=True)
                         + "---\n" + body, encoding="utf-8")
         return path
 
-    def test_selects_only_relevant_body_and_assistant(self):
-        self.write_skill("flight-cancel", "航班流程", ["取消"], assistant="update_flight")
-        prepared = self.runtime.prepare("book_hotel", {"messages": [human("取消酒店", "1")]})
+    def test_selector_sees_only_domain_metadata_and_loads_only_selected_body(self):
+        self.write_skill("flight-cancel", "航班正文不能暴露", assistant="update_flight")
+        config = {"configurable": {"thread_id": "thread", "passenger_id": "user"}}
+        with patch.object(self.registry, "load", wraps=self.registry.load) as load:
+            prepared = self.runtime.prepare("book_hotel", {"messages": [human("取消酒店", "1")]}, config=config)
         self.assertIn("取消流程 V1", prepared["skill_context"])
         self.assertNotIn("预订流程 V1", prepared["skill_context"])
-        self.assertNotIn("航班流程", prepared["skill_context"])
+        self.assertEqual([call.args[0].name for call in load.call_args_list], ["hotel-cancel"])
+        catalog = self.selector.payloads[0]["available_skills"]
+        self.assertEqual({item["name"] for item in catalog}, {"hotel-book", "hotel-cancel"})
+        self.assertTrue(all(set(item) == {"name", "description"} for item in catalog))
+        self.assertNotIn("正文", json.dumps(self.selector.payloads, ensure_ascii=False))
+        self.assertIs(self.selector.configs[0], config)
 
-    def test_runtime_rejects_primary_before_reading_any_skills(self):
-        with patch.object(self.registry, "discover") as discover:
+    def test_model_choice_handles_negation_and_unlisted_phrasing_without_keyword_rules(self):
+        self.write_skill("hotel-change", "修改流程", exclude_keywords=["取消"])
+        self.selector.result = selection("hotel-change")
+        prepared = self.runtime.prepare("book_hotel", {"messages": [human("不要取消，入住往后挪一天", "1")]})
+        self.assertIn("修改流程", prepared["skill_context"])
+        self.assertNotIn("取消流程", prepared["skill_context"])
+
+    def test_runtime_rejects_primary_before_reading_skills_or_calling_selector(self):
+        with patch.object(SkillRegistry, "discover", side_effect=AssertionError("Primary read skills")):
             with self.assertRaisesRegex(ValueError, "fixed prompt"):
                 self.runtime.prepare("primary_assistant", {"messages": [human("取消酒店", "1")]})
-            discover.assert_not_called()
+        self.assertFalse(self.selector.payloads)
 
-    def test_new_tasks_see_edits_but_checkpoint_resume_keeps_body_and_version(self):
+    def test_checkpoint_resume_keeps_version_without_selector_or_file_reads(self):
         state = {"messages": [human("取消酒店", "1")]}
         original = self.runtime.prepare("book_hotel", state)
-        original_snapshot = original["skill_sessions"]["book_hotel"]["skills"][0]
-        self.write_skill("hotel-cancel", "取消流程 V2", ["取消", "cancel"])
+        self.write_skill("hotel-cancel", "取消流程 V2")
         restored = json.loads(json.dumps(checkpoint(original)))
-        resumed = self.runtime.prepare("book_hotel", {**state, **restored})
-        self.assertEqual(resumed["skill_sessions"]["book_hotel"]["skills"][0], original_snapshot)
+        with patch.object(self.registry, "discover", side_effect=AssertionError("Reloaded")):
+            resumed = self.runtime.prepare("book_hotel", {**state, **restored})
+            context = self.runtime.context("book_hotel", {**state, **restored})
+        self.assertEqual(resumed["skill_context"], original["skill_context"])
+        self.assertEqual(context["skill_context"], original["skill_context"])
+        self.assertEqual(len(self.selector.payloads), 1)
         fresh = self.runtime.prepare("book_hotel", {"messages": [human("取消酒店", "2")]})
         self.assertIn("取消流程 V2", fresh["skill_context"])
-        self.assertNotEqual(fresh["skill_sessions"]["book_hotel"]["skills"][0]["version"], original_snapshot["version"])
+        self.assertNotEqual(fresh["skill_sessions"]["book_hotel"]["skills"][0]["version"],
+                            original["skill_sessions"]["book_hotel"]["skills"][0]["version"])
 
-    def test_short_followup_keeps_specialist_task_snapshot(self):
+    def test_short_followup_reuses_snapshot_even_when_file_deleted(self):
         state = {"messages": [human("取消酒店", "1")]}
         original = self.runtime.prepare("book_hotel", state)
-        self.write_skill("hotel-cancel", "取消流程 V2", ["取消", "cancel"])
-        state = {**state, **checkpoint(original), "messages": state["messages"] + [human("第二个", "2")]}
-        continuation = self.runtime.prepare("book_hotel", state)
-        self.assertIn("取消流程 V1", continuation["skill_context"])
-        self.assertNotIn("取消流程 V2", continuation["skill_context"])
+        (self.directory / "hotel-cancel" / "SKILL.md").unlink()
+        self.selector.result = selection(action="reuse")
+        state = {**checkpoint(original), "messages": state["messages"] + [human("第二个", "2")]}
+        continued = self.runtime.prepare("book_hotel", state)
+        self.assertIn("取消流程 V1", continued["skill_context"])
+        self.assertEqual(self.selector.payloads[-1]["active_skills"][0]["name"], "hotel-cancel")
 
-    def test_changing_operation_replaces_workflow(self):
+    def test_changed_operation_or_new_task_reloads_even_if_names_are_unchanged(self):
         state = {"messages": [human("取消酒店", "1")]}
         original = self.runtime.prepare("book_hotel", state)
-        state = {**state, **checkpoint(original), "messages": state["messages"] + [human("帮我预订酒店", "2")]}
+        self.selector.result = selection("hotel-book")
+        state = {**checkpoint(original), "messages": state["messages"] + [human("帮我预订酒店", "2")]}
         changed = self.runtime.prepare("book_hotel", state)
         self.assertIn("预订流程 V1", changed["skill_context"])
-        self.assertNotIn("取消流程", changed["skill_context"])
+        self.write_skill("hotel-book", "预订流程 V2")
+        state = {**checkpoint(changed), "messages": state["messages"] + [human("另订一家", "3")]}
+        fresh = self.runtime.prepare("book_hotel", state)
+        self.assertIn("预订流程 V2", fresh["skill_context"])
 
     def test_changing_domain_discards_previous_domain_task(self):
-        self.write_skill("flight-cancel", "航班流程", ["取消"], assistant="update_flight")
+        self.write_skill("flight-cancel", "航班流程", assistant="update_flight")
         hotel = self.runtime.prepare("book_hotel", {"messages": [human("取消酒店", "1")]})
+        self.selector.result = selection("flight-cancel")
         flight = self.runtime.prepare("update_flight", {**checkpoint(hotel), "messages": [human("取消航班", "2")]})
         self.assertNotIn("book_hotel", flight["skill_sessions"])
         self.assertEqual(flight["active_skill_assistant"], "update_flight")
+        self.assertEqual(self.selector.payloads[-1]["active_skills"], [])
 
-    def test_current_delegation_resolves_bare_followup_without_using_old_delegations(self):
-        self.write_skill("hotel-search", "搜索流程", [], default=True)
-        old = {"tool_calls": [{"name": "ToHotelBookingAssistant", "args": {"request": "cancel hotel"}}]}
-        state = {"messages": [human("取消酒店", "old"), old, human("2030-01-10", "new")]}
-        self.assertIn("搜索流程", self.runtime.prepare("book_hotel", state)["skill_context"])
-        state["messages"].append({"tool_calls": [{"name": "ToHotelBookingAssistant", "args": {"request": "book hotel"}}]})
-        self.assertIn("预订流程", self.runtime.prepare("book_hotel", state)["skill_context"])
+    def test_current_delegation_survives_tool_response_and_stale_delegation_is_ignored(self):
+        delegation = {"assistant": "book_hotel", "args": {"request": "book hotel"}, "tool_call_id": "handoff"}
+        state = {"messages": [human("取消酒店", "old"),
+                 {"tool_calls": [{"name": "ToHotelBookingAssistant", "args": delegation["args"], "id": "handoff"}]},
+                 human("2030-01-10", "new")], "skill_delegation": delegation}
+        self.runtime.prepare("book_hotel", state)
+        self.assertEqual(self.selector.payloads[-1]["delegation"], {})
+        state["messages"] += [
+            {"tool_calls": [{"name": "ToHotelBookingAssistant", "args": delegation["args"], "id": "handoff"}]},
+            {"role": "tool", "tool_call_id": "handoff", "content": "Hotel handoff"},
+        ]
+        self.selector.result = selection("hotel-book")
+        prepared = self.runtime.prepare("book_hotel", state)
+        self.assertEqual(self.selector.payloads[-1]["delegation"], {"request": "book hotel"})
+        self.assertIn("预订流程", prepared["skill_context"])
+        self.assertEqual(prepared["skill_sessions"]["book_hotel"]["delegation_id"], "handoff")
 
     def test_complete_or_escalate_ends_task_then_reload_uses_new_version(self):
         state = {"messages": [human("取消酒店", "1")]}
         original = self.runtime.prepare("book_hotel", state)
-        result = SimpleNamespace(tool_calls=[{"name": "CompleteOrEscalate"}])
-        finished = self.runtime.finish("book_hotel", state, original, result, set())
+        finished = self.runtime.finish("book_hotel", state, original,
+                                       SimpleNamespace(tool_calls=[{"name": "CompleteOrEscalate"}]), set())
         self.assertNotIn("book_hotel", finished["skill_sessions"])
-        self.write_skill("hotel-cancel", "取消流程 V2", ["取消", "cancel"])
+        self.write_skill("hotel-cancel", "取消流程 V2")
         fresh = self.runtime.prepare("book_hotel", {**finished, "messages": [human("取消酒店", "2")]})
         self.assertIn("取消流程 V2", fresh["skill_context"])
 
@@ -121,23 +180,22 @@ class DynamicSkillsTest(unittest.TestCase):
         finished = self.runtime.finish("book_hotel", state, prepared, SimpleNamespace(tool_calls=[]), {"cancel_hotel"})
         self.assertNotIn("book_hotel", finished["skill_sessions"])
 
-    def test_new_user_task_after_web_approval_acknowledgment_reloads_skill(self):
+    def test_new_user_task_after_write_does_not_reuse_completed_scope(self):
         state = {"messages": [human("取消酒店", "1")]}
         prepared = self.runtime.prepare("book_hotel", state)
-        self.write_skill("hotel-cancel", "取消流程 V2", ["取消", "cancel"])
-        state = {**state, **checkpoint(prepared)}
-        state["messages"] += [
+        self.write_skill("hotel-cancel", "取消流程 V2")
+        state = {**checkpoint(prepared), "messages": state["messages"] + [
             {"tool_calls": [{"name": "cancel_hotel", "id": "write-1"}]},
-            {"tool_call_id": "write-1", "content": "Action requires user approval"},
-        ]
-        resumed = self.runtime.prepare("book_hotel", state, {"cancel_hotel"})
-        self.assertIn("取消流程 V1", resumed["skill_context"])
+            {"tool_call_id": "write-1", "content": "Cancelled"},
+        ]}
+        self.assertIn("取消流程 V1", self.runtime.prepare("book_hotel", state, {"cancel_hotel"})["skill_context"])
         state["messages"].append(human("取消另一个酒店", "2"))
-        new_task = self.runtime.prepare("book_hotel", state, {"cancel_hotel"})
-        self.assertIn("取消流程 V2", new_task["skill_context"])
+        fresh = self.runtime.prepare("book_hotel", state, {"cancel_hotel"})
+        self.assertIn("取消流程 V2", fresh["skill_context"])
+        self.assertEqual(self.selector.payloads[-1]["active_skills"], [])
 
-    def test_discovers_addition_metadata_edits_and_deletion_without_restart(self):
-        path = self.write_skill("hotel-status", "状态流程", ["状态"])
+    def test_discovery_refreshes_metadata_and_legacy_keywords_are_optional(self):
+        path = self.write_skill("hotel-status", "状态流程")
         self.assertEqual(len(self.registry.discover()), 3)
         self.write_skill("hotel-status", "状态流程", ["订单"])
         metadata = next(s for s in self.registry.discover() if s.name == "hotel-status")
@@ -145,48 +203,104 @@ class DynamicSkillsTest(unittest.TestCase):
         path.unlink()
         self.assertEqual(len(self.registry.discover()), 2)
 
-    def test_invalid_files_are_skipped_and_do_not_break_valid_skills(self):
+    def test_invalid_metadata_is_skipped_and_empty_body_blocks_preparation(self):
         invalid = self.directory / "invalid"
         invalid.mkdir()
         (invalid / "SKILL.md").write_text("---\nname: [broken\n---\nbad", encoding="utf-8")
         with self.assertLogs("customer_support_chat.app.services.skills.catalog", level="WARNING"):
             self.assertEqual(len(self.registry.discover()), 2)
-        self.write_skill("empty", "", ["空"])
-        with self.assertLogs("customer_support_chat.app.services.skills.runtime", level="WARNING"):
-            prepared = self.runtime.prepare("book_hotel", {"messages": [human("空", "1")]})
-        self.assertIn("No task workflow matched", prepared["skill_context"])
+        self.write_skill("empty", "")
+        self.selector.result = selection("empty")
+        with self.assertLogs(level="WARNING"), self.assertRaises(SkillPreparationError):
+            self.runtime.prepare("book_hotel", {"messages": [human("空", "1")]})
+        self.assertEqual(len(self.selector.payloads), 2)
 
-    def test_word_boundaries_exclusions_and_selection_limit(self):
-        self.write_skill("hotel-book", "预订流程", ["book"], exclude_keywords=["cancel"])
-        no_match = self.runtime.prepare("book_hotel", {"messages": [human("notebook", "1")]})
-        self.assertNotIn("预订流程", no_match["skill_context"])
-        excluded = self.runtime.prepare("book_hotel", {"messages": [human("cancel my book", "2")]})
-        self.assertNotIn("预订流程", excluded["skill_context"])
-        for number in range(3):
-            self.write_skill(f"match-{number}", "候选", ["shared"])
-        capped = self.runtime.prepare("book_hotel", {"messages": [human("shared", "3")]})
-        self.assertEqual(len(capped["skill_sessions"]["book_hotel"]["skills"]), 2)
+    def test_invalid_model_output_and_cross_domain_names_never_unlock_execution(self):
+        self.write_skill("flight-cancel", "航班流程", assistant="update_flight")
+        for result in (None, selection(), selection("invented"), selection("flight-cancel"),
+                       selection("hotel-book", "hotel-book"),
+                       selection("hotel-book", "hotel-cancel", "third"), selection(action="reuse")):
+            with self.subTest(result=result), self.assertLogs(level="WARNING"):
+                selector = RecordingSelector(result)
+                with self.assertRaises(SkillPreparationError):
+                    self.runtime.prepare("book_hotel", {"messages": [human("处理酒店", "1")]}, selector=selector)
+                self.assertEqual(len(selector.payloads), 2)
 
-    def test_shipped_workflows_distinguish_intents_in_both_languages(self):
-        runtime = SkillRuntime(SkillRegistry(ROOT / "skills"))
-        examples = [
-            ("book_hotel", "取消我的酒店预订", "hotel-cancellation"),
-            ("book_hotel", "我的酒店预订状态", "hotel-booking-status"),
-            ("book_hotel", "帮我查询一下我现在的酒店预定信息", "hotel-booking-status"),
-            ("book_hotel", "帮我查询一下上海云端华庭酒店的剩余房间数量", "hotel-search"),
-            ("book_hotel", "帮我预订北京酒店", "hotel-booking"),
-            ("book_hotel", "change my hotel booking dates", "hotel-modification"),
-            ("update_flight", "我要改签机票", "flight-change"),
-            ("update_flight", "cancel my flight", "flight-cancellation"),
-            ("update_flight", "帮我查询一下从北京到上海的最近一趟航班", "flight-search"),
-            ("book_hotel", "帮我查询一下上海最便宜的酒店", "hotel-search"),
-            ("book_car_rental", "预订租车", "car-booking"),
-            ("woocommerce", "查找订单", "woocommerce-orders"),
-        ]
-        for assistant, text, expected in examples:
-            with self.subTest(text=text):
-                prepared = runtime.prepare(assistant, {"messages": [human(text, "1")]})
-                self.assertEqual([s["name"] for s in prepared["skill_sessions"][assistant]["skills"]], [expected])
+    def test_retry_recovers_invalid_selection_and_passes_only_two_valid_skills(self):
+        selector = RecordingSelector(selection("hotel-book", "hotel-cancel"), responses=[selection("invented")])
+        with self.assertLogs(level="WARNING"):
+            prepared = self.runtime.prepare("book_hotel", {"messages": [human("处理酒店", "1")]}, selector=selector)
+        self.assertEqual(len(prepared["skill_sessions"]["book_hotel"]["skills"]), 2)
+        self.assertTrue(selector.payloads[-1]["selection_error"])
+
+    def test_partial_body_load_and_missing_selector_do_not_produce_a_ready_state(self):
+        self.write_skill("empty", "")
+        self.selector.result = selection("hotel-book", "empty")
+        state = {"messages": [human("处理酒店", "1")]}
+        with self.assertLogs(level="WARNING"), self.assertRaises(SkillPreparationError):
+            self.runtime.prepare("book_hotel", state)
+        self.assertNotIn("skill_sessions", state)
+        with self.assertRaises(SkillPreparationError):
+            SkillRuntime(self.registry).prepare("book_hotel", state)
+
+    def test_context_rejects_unprepared_new_turns_and_error_states(self):
+        state = {"messages": [human("取消酒店", "1")]}
+        prepared = self.runtime.prepare("book_hotel", state)
+        for blocked in (state, {**state, **checkpoint(prepared), "messages": [human("预订酒店", "2")]},
+                        {**state, **checkpoint(prepared), "skill_preparation_error": "failed"}):
+            with self.subTest(state=blocked), self.assertRaises(SkillPreparationError):
+                self.runtime.context("book_hotel", blocked)
+
+    def test_ambiguous_intent_returns_clarification_without_a_business_workflow(self):
+        question = "您希望查询可用酒店，还是调整已有预订？"
+        self.selector.result = selection(action="clarify", clarification=question)
+        node = create_skill_preparation_node(self.selector, {"book_hotel": set()}, self.runtime)
+        state = {"messages": [human("处理一下酒店", "1")], "skill_delegation": {"assistant": "book_hotel"}}
+        update = node(state, {})
+        self.assertEqual(update["messages"][0].content, question)
+        self.assertEqual(update["skill_sessions"], {})
+        self.assertEqual(route_prepared_skill(update), "skill_preparation_failed")
+        self.assertEqual(len(self.selector.payloads), 1)
+
+    def test_structured_selector_registers_only_selection_schema(self):
+        from langchain_core.runnables import RunnableLambda
+        from unittest.mock import Mock
+        seen = []
+        model = Mock()
+        model.with_structured_output.return_value = RunnableLambda(
+            lambda prompt: seen.append(prompt.to_messages()) or SkillSelection(**selection("hotel-book")))
+        result = create_skill_selector(model).invoke({"selection_context": "domain metadata"})
+        self.assertEqual(result.skill_names, ["hotel-book"])
+        model.with_structured_output.assert_called_once_with(SkillSelection, method="function_calling")
+        self.assertIn("negation", seen[0][0].content)
+        self.assertEqual(seen[0][1].content, "domain metadata")
+
+    def test_installed_chat_adapter_parses_structured_selection_without_network(self):
+        import httpx
+        from langchain_openai import ChatOpenAI
+        requests = []
+
+        def handle(request):
+            requests.append(json.loads(request.content))
+            return httpx.Response(200, json={
+                "id": "chatcmpl-offline", "object": "chat.completion", "created": 0,
+                "model": "gpt-4o-mini", "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {
+                    "role": "assistant", "content": None,
+                    "tool_calls": [{"id": "selection", "type": "function", "function": {
+                        "name": "SkillSelection", "arguments": json.dumps(selection("hotel-book")),
+                    }}],
+                }}],
+            })
+
+        with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+            model = ChatOpenAI(model="gpt-4o-mini", api_key="offline-test-key",
+                               base_url="https://model.test/v1", http_client=client)
+            result = create_skill_selector(model).invoke({"selection_context": "domain metadata"})
+        self.assertIsInstance(result, SkillSelection)
+        self.assertEqual(result.skill_names, ["hotel-book"])
+        self.assertEqual([tool["function"]["name"] for tool in requests[0]["tools"]], ["SkillSelection"])
+        self.assertEqual(requests[0]["tool_choice"]["function"]["name"], "SkillSelection")
+        self.assertEqual(requests[0]["messages"][-1]["content"], "domain metadata")
 
 
 @unittest.skipUnless(importlib.util.find_spec("langchain_core"), "LangChain dependencies required")
@@ -216,7 +330,8 @@ class AssistantSkillIntegrationTest(unittest.TestCase):
         cls.base_module = module
 
     def setUp(self):
-        self.runtime = SkillRuntime(SkillRegistry(ROOT / "skills"))
+        self.selector = RecordingSelector(selection("hotel-cancellation"))
+        self.runtime = SkillRuntime(SkillRegistry(ROOT / "skills"), selector=self.selector)
 
     def load_primary(self, respond):
         """Load the real primary prompt/bindings without external clients or LLM calls."""
@@ -391,6 +506,22 @@ class AssistantSkillIntegrationTest(unittest.TestCase):
             exec(compile(ast.Module(body=functions, type_ignores=[]), str(ROOT / relative), "exec"), namespace)
         builder = StateGraph(State)
         builder.add_node("primary_assistant", primary.primary_assistant)
+        def choose(inputs, config):
+            payload = json.loads(inputs["selection_context"])
+            trace.append("prepare_skill")
+            assistant = payload["assistant"]
+            self.assertEqual(payload["delegation"]["request"], {
+                "update_flight": "查询北京到上海的航班", "book_hotel": "查询上海酒店",
+            }[assistant])
+            self.assertTrue(all(item["name"].startswith("flight-" if assistant == "update_flight" else "hotel-")
+                                for item in payload["available_skills"]))
+            return selection("flight-search" if assistant == "update_flight" else "hotel-search")
+        builder.add_node("prepare_skill", create_skill_preparation_node(
+            RunnableLambda(choose), {"update_flight": set(), "book_hotel": set()}, self.runtime,
+        ))
+        builder.add_conditional_edges("prepare_skill", route_prepared_skill, {
+            "update_flight": "update_flight", "book_hotel": "book_hotel", "skill_preparation_failed": END,
+        })
         builder.add_edge(START, "primary_assistant")
         builder.add_conditional_edges("primary_assistant", namespace["route_primary_assistant"], {
             "enter_update_flight": "enter_update_flight", "enter_book_hotel": "enter_book_hotel", END: END,
@@ -402,12 +533,13 @@ class AssistantSkillIntegrationTest(unittest.TestCase):
             builder.add_node(entry, namespace["create_entry_node"](assistant, assistant))
             builder.add_node(assistant, specialists[assistant])
             builder.add_node(tool_node, ToolNode(safe_tools[assistant]))
-            builder.add_edge(entry, assistant)
+            builder.add_edge(entry, "prepare_skill")
             builder.add_conditional_edges(assistant, namespace[route], {tool_node: tool_node, END: END})
             builder.add_conditional_edges(tool_node, namespace[tool_route])
         with patch.object(self.runtime.registry, "load", wraps=self.runtime.registry.load) as load:
             final = builder.compile().invoke({"messages": [HumanMessage(content="查询北京到上海的航班和上海酒店")]})
-        self.assertEqual(trace, ["primary", "update_flight", "update_flight", "primary", "book_hotel", "book_hotel", "primary"])
+        self.assertEqual(trace, ["primary", "prepare_skill", "update_flight", "update_flight", "primary",
+                                 "prepare_skill", "book_hotel", "book_hotel", "primary"])
         self.assertEqual([item.args[0].name for item in load.call_args_list], ["flight-search", "hotel-search"])
         for prompt in prompts["primary"]:
             systems = [message.content for message in prompt if message.type == "system"]
@@ -436,7 +568,9 @@ class AssistantSkillIntegrationTest(unittest.TestCase):
         )
         state = {"messages": [HumanMessage(content="取消酒店", id="user-1")]}
         config = {"configurable": {"thread_id": "test-thread", "passenger_id": "test-user"}}
-        update = assistant(state, config)
+        state.update(checkpoint(self.runtime.prepare("book_hotel", state, config=config)))
+        with patch.object(self.runtime, "prepare", side_effect=AssertionError("Business agent reselected skills")):
+            update = assistant(state, config)
         prompt = "\n".join(m.content for m in captured[0][0])
         self.assertIn("# Cancel a hotel reservation", prompt)
         self.assertNotIn("# New hotel reservation", prompt)
@@ -444,6 +578,48 @@ class AssistantSkillIntegrationTest(unittest.TestCase):
         self.assertEqual(len(state["messages"]), 1)
         self.assertNotIn("skill_context", state)
         self.assertNotIn("skill_context", update)
+
+    def test_specialist_cannot_call_business_model_without_preparation(self):
+        from langchain_core.messages import AIMessage, HumanMessage
+        from langchain_core.runnables import RunnableLambda
+        from unittest.mock import Mock
+        respond = Mock(return_value=AIMessage(content="incorrect business answer"))
+        assistant = self.Assistant(self.create_prompt("Hotel role") | RunnableLambda(respond),
+                                   assistant_name="book_hotel", skill_runtime=self.runtime)
+        update = assistant({"messages": [HumanMessage(content="取消酒店")]})
+        self.assertIn("尚未准备好", update["messages"].content)
+        self.assertFalse(update["messages"].tool_calls)
+        respond.assert_not_called()
+
+    def test_failed_preparation_never_enters_business_node_and_pairs_handoff(self):
+        from typing import Callable
+        from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+        from langgraph.graph import END, START, StateGraph
+        from customer_support_chat.app.core.state import State
+        from unittest.mock import Mock
+        source = ast.parse((ROOT / "customer_support_chat/app/services/utils.py").read_text())
+        namespace = {"Callable": Callable, "State": State, "ToolMessage": ToolMessage}
+        exec(compile(ast.Module(body=[node for node in source.body if isinstance(node, ast.FunctionDef)
+                                     and node.name == "create_entry_node"], type_ignores=[]), "entry", "exec"), namespace)
+        selector = RecordingSelector(selection("flight-cancellation"))
+        business = Mock(return_value={"messages": AIMessage(content="should not run")})
+        builder = StateGraph(State)
+        builder.add_node("enter_book_hotel", namespace["create_entry_node"]("Hotel", "book_hotel"))
+        builder.add_node("prepare_skill", create_skill_preparation_node(selector, {"book_hotel": set()}, self.runtime))
+        builder.add_node("book_hotel", lambda state: business(state))
+        builder.add_edge(START, "enter_book_hotel")
+        builder.add_edge("enter_book_hotel", "prepare_skill")
+        builder.add_conditional_edges("prepare_skill", route_prepared_skill,
+                                      {"book_hotel": "book_hotel", "skill_preparation_failed": END})
+        builder.add_edge("book_hotel", END)
+        with self.assertLogs(level="WARNING"):
+            final = builder.compile().invoke({"messages": [HumanMessage(content="取消酒店"), AIMessage(content="", tool_calls=[{
+                "id": "handoff", "name": "ToHotelBookingAssistant", "args": {"request": "取消酒店"},
+            }])]})
+        business.assert_not_called()
+        self.assertEqual(final["messages"][2].tool_call_id, "handoff")
+        self.assertEqual(final["skill_sessions"], {})
+        self.assertTrue(final["skill_preparation_error"])
 
     def test_existing_assistant_without_skill_configuration_remains_compatible(self):
         from langchain_core.messages import AIMessage
@@ -469,6 +645,8 @@ class AssistantSkillIntegrationTest(unittest.TestCase):
             ToolMessage(content='[{"available_rooms": 14}]', tool_call_id="old-search", name="search_hotels"),
             HumanMessage(content="查询上海酒店剩余房间", id="new-user"),
         ]}
+        self.selector.result = selection("hotel-search")
+        state.update(checkpoint(self.runtime.prepare("book_hotel", state)))
         for attempted in (
             AIMessage(content="还有14间房"),
             AIMessage(content="", tool_calls=[{"name": "CompleteOrEscalate", "args": {"reason": "还有14间"}, "id": "done"}]),
@@ -506,6 +684,8 @@ class AssistantSkillIntegrationTest(unittest.TestCase):
             AIMessage(content="", tool_calls=[{"name": "search_hotels", "args": {}, "id": "failed-search"}]),
             ToolMessage(content="Error: database error", status="error", name="search_hotels", tool_call_id="failed-search"),
         ]}
+        self.selector.result = selection("hotel-search")
+        state.update(checkpoint(self.runtime.prepare("book_hotel", state)))
         result = assistant(state)["messages"]
         self.assertIn("尚未取得最新数据", result.content)
         self.assertNotIn("14", result.content)
@@ -522,7 +702,8 @@ class AssistantSkillIntegrationTest(unittest.TestCase):
             path.parent.mkdir()
             header = "---\nname: cancel\ndescription: cancellation\nassistant: book_hotel\nkeywords: [cancel]\n---\n"
             path.write_text(header + "PINNED WORKFLOW V1", encoding="utf-8")
-            runtime = SkillRuntime(SkillRegistry(directory))
+            selector = RecordingSelector(selection("cancel"))
+            runtime = SkillRuntime(SkillRegistry(directory), selector=selector)
             prompts = []
             def respond(prompt):
                 prompts.append("\n".join(m.content for m in prompt.to_messages()))
@@ -534,16 +715,20 @@ class AssistantSkillIntegrationTest(unittest.TestCase):
                 assistant_name="book_hotel", skill_runtime=runtime, completion_tools={"cancel_hotel"},
             )
             builder = StateGraph(State)
+            builder.add_node("prepare_skill", create_skill_preparation_node(selector, {"book_hotel": {"cancel_hotel"}}, runtime))
             builder.add_node("assistant", assistant)
             builder.add_node("sensitive_tools", lambda state: {
                 "messages": [ToolMessage(content="Cancelled", tool_call_id="write-1")],
             })
-            builder.add_edge(START, "assistant")
+            builder.add_edge(START, "prepare_skill")
+            builder.add_conditional_edges("prepare_skill", route_prepared_skill,
+                                          {"book_hotel": "assistant", "skill_preparation_failed": END})
             builder.add_conditional_edges("assistant", lambda state: "sensitive_tools" if state["messages"][-1].tool_calls else END)
             builder.add_edge("sensitive_tools", "assistant")
             graph = builder.compile(checkpointer=MemorySaver(), interrupt_before=["sensitive_tools"])
             config = {"configurable": {"thread_id": "approval-test"}}
-            graph.invoke({"messages": [HumanMessage(content="cancel hotel", id="user-1")]}, config)
+            graph.invoke({"messages": [HumanMessage(content="cancel hotel", id="user-1")],
+                          "skill_delegation": {"assistant": "book_hotel"}}, config)
             self.assertEqual(graph.get_state(config).next, ("sensitive_tools",))
             path.write_text(header + "UPDATED WORKFLOW V2", encoding="utf-8")
             graph.invoke(None, config)
@@ -551,6 +736,7 @@ class AssistantSkillIntegrationTest(unittest.TestCase):
             self.assertTrue(all("PINNED WORKFLOW V1" in prompt for prompt in prompts))
             self.assertNotIn("UPDATED WORKFLOW V2", prompts[-1])
             self.assertNotIn("book_hotel", graph.get_state(config).values["skill_sessions"])
+            self.assertEqual(len(selector.payloads), 1)
 
 
 if __name__ == "__main__":

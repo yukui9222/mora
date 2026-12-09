@@ -9,6 +9,7 @@ class Config:
     
     # Model configuration for cost optimization
     OPENAI_MODEL: str = environ.get("OPENAI_MODEL", "gpt-3.5-turbo")
+    GUARDRAIL_MODEL: str = environ.get("GUARDRAIL_MODEL") or environ.get("OPENAI_MODEL", "gpt-4o-mini")
     MAX_TOKENS: int = int(environ.get("MAX_TOKENS", "1000"))  # Limit tokens to control costs
     
     DATA_PATH: str = "./customer_support_chat/data"
@@ -28,7 +29,7 @@ class Config:
     MEMORY_RECALL_LIMIT: int = int(environ.get("MEMORY_RECALL_LIMIT", "3"))
     MEMORY_MODEL_MAX_TOKENS: int = int(environ.get("MEMORY_MODEL_MAX_TOKENS", "2048"))
     CHROMA_MEMORY_PATH: str = environ.get("CHROMA_MEMORY_PATH", "./customer_support_chat/data/chroma_memory")
-    MEMORY_EMBEDDING_MODEL: str = environ.get("MEMORY_EMBEDDING_MODEL", "text-embedding-3-small")
+    MEMORY_EMBEDDING_MODEL: str = environ.get("MEMORY_EMBEDDING_MODEL") or environ.get("EMBEDDING_MODEL", "text-embedding-3-small")
     EMBEDDING_API_KEY: str = environ.get("EMBEDDING_API_KEY", "")
     EMBEDDING_BASE_URL: str = environ.get("EMBEDDING_BASE_URL", "")
     RECREATE_COLLECTIONS: bool = environ.get("RECREATE_COLLECTIONS", "False")

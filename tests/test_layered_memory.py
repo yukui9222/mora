@@ -314,6 +314,13 @@ class LayeredMemoryTest(unittest.IsolatedAsyncioTestCase):
             "relevance_guardrail_agent": SimpleNamespace(invoke=lambda _: SimpleNamespace(is_relevant=True)),
             "create_entry_node": lambda *args: lambda state: {},
             "create_tool_node_with_fallback": lambda *args: lambda state: {},
+            "create_skill_selector": lambda _: None,
+            "create_skill_preparation_node": lambda *args: lambda state: {
+                "active_skill_assistant": state["skill_delegation"]["assistant"],
+                "skill_preparation_error": None,
+                "skill_sessions": {state["skill_delegation"]["assistant"]: {"skills": [{"name": "offline"}]}},
+            },
+            "route_prepared_skill": lambda state: state["active_skill_assistant"],
         })
         body = [node for node in source.body if not isinstance(node, (ast.Import, ast.ImportFrom))]
         exec(compile(ast.Module(body=body, type_ignores=[]), str(path), "exec"), namespace)
@@ -326,7 +333,8 @@ class LayeredMemoryTest(unittest.IsolatedAsyncioTestCase):
                 if name == "primary_assistant":
                     graph.invoke({"messages": [HumanMessage(content="需求")]}, config)
                 else:
-                    graph.update_state(config, {"messages": [HumanMessage(content="需求")]}, as_node=entry_nodes[name])
+                    graph.update_state(config, {"messages": [HumanMessage(content="需求")],
+                                                "skill_delegation": {"assistant": name}}, as_node=entry_nodes[name])
                     graph.invoke(None, config)
                 snapshot = graph.get_state(config)
                 self.assertFalse(snapshot.next)

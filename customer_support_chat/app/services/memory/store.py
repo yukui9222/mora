@@ -46,6 +46,7 @@ class ChromaMemoryStore:
                     model=self.settings.MEMORY_EMBEDDING_MODEL,
                     api_key=self.settings.EMBEDDING_API_KEY or self.settings.OPENAI_API_KEY,
                     base_url=self.settings.EMBEDDING_BASE_URL or self.settings.OPENAI_BASE_URL or None,
+                    check_embedding_ctx_length=False,
                     request_timeout=20, max_retries=1,
                 )
         return self._embeddings

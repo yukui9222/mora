@@ -1,5 +1,6 @@
 from vectorizer.app.vectordb.vectordb import VectorDB
 from customer_support_chat.app.core.settings import get_settings
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 from customer_support_chat.app.core.humanloop_manager import humanloop_adapter # Import the adapter
 import sqlite3
@@ -66,69 +67,105 @@ def search_trip_recommendations(
         })
     return recommendations
 
-@tool
-# @humanloop_adapter.require_approval(execute_on_reject=False)
-async def book_excursion(recommendation_id: int, approval_result=None) -> str:
-    """Book an excursion by its ID."""
-    # If approval is rejected, this function body won't execute.
-    # If approval is granted, approval_result will contain the approval details.
-    
-    conn = sqlite3.connect(db)
-    cursor = conn.cursor()
-
-    cursor.execute(
-        "UPDATE trip_recommendations SET booked = 1 WHERE id = ?", (recommendation_id,)
+def _table_has_passenger_id(cursor: sqlite3.Cursor) -> bool:
+    return any(
+        row[1] == "passenger_id"
+        for row in cursor.execute("PRAGMA table_info(trip_recommendations)").fetchall()
     )
-    conn.commit()
 
-    if cursor.rowcount > 0:
-        conn.close()
-        return f"Excursion {recommendation_id} successfully booked."
-    else:
-        conn.close()
-        return f"No excursion found with ID {recommendation_id}."
 
 @tool
 # @humanloop_adapter.require_approval(execute_on_reject=False)
-async def update_excursion(recommendation_id: int, details: str, approval_result=None) -> str:
+async def book_excursion(
+    recommendation_id: int,
+    *,
+    config: Optional[RunnableConfig] = None,
+    approval_result=None,
+) -> str:
+    """Book an excursion by its ID for the current passenger."""
+    passenger_id = (config or {}).get("configurable", {}).get("passenger_id")
+
+    conn = sqlite3.connect(db)
+    try:
+        cursor = conn.cursor()
+        if _table_has_passenger_id(cursor):
+            cursor.execute(
+                "UPDATE trip_recommendations SET booked = 1, passenger_id = ? WHERE id = ?",
+                (passenger_id, recommendation_id),
+            )
+        else:
+            cursor.execute(
+                "UPDATE trip_recommendations SET booked = 1 WHERE id = ?",
+                (recommendation_id,),
+            )
+        conn.commit()
+        if cursor.rowcount > 0:
+            return f"Excursion {recommendation_id} successfully booked."
+        return f"No excursion found with ID {recommendation_id}."
+    finally:
+        conn.close()
+
+
+@tool
+# @humanloop_adapter.require_approval(execute_on_reject=False)
+async def update_excursion(
+    recommendation_id: int,
+    details: str,
+    *,
+    config: Optional[RunnableConfig] = None,
+    approval_result=None,
+) -> str:
     """Update an excursion's details by its ID."""
-    # If approval is rejected, this function body won't execute.
-    # If approval is granted, approval_result will contain the approval details.
-    
+    passenger_id = (config or {}).get("configurable", {}).get("passenger_id")
+
     conn = sqlite3.connect(db)
-    cursor = conn.cursor()
-
-    cursor.execute(
-        "UPDATE trip_recommendations SET details = ? WHERE id = ?",
-        (details, recommendation_id),
-    )
-    conn.commit()
-
-    if cursor.rowcount > 0:
-        conn.close()
-        return f"Excursion {recommendation_id} successfully updated."
-    else:
-        conn.close()
+    try:
+        cursor = conn.cursor()
+        if _table_has_passenger_id(cursor) and passenger_id:
+            cursor.execute(
+                "UPDATE trip_recommendations SET details = ? WHERE id = ? AND (passenger_id = ? OR passenger_id IS NULL)",
+                (details, recommendation_id, passenger_id),
+            )
+        else:
+            cursor.execute(
+                "UPDATE trip_recommendations SET details = ? WHERE id = ?",
+                (details, recommendation_id),
+            )
+        conn.commit()
+        if cursor.rowcount > 0:
+            return f"Excursion {recommendation_id} successfully updated."
         return f"No excursion found with ID {recommendation_id}."
+    finally:
+        conn.close()
+
 
 @tool
 # @humanloop_adapter.require_approval(execute_on_reject=False)
-async def cancel_excursion(recommendation_id: int, approval_result=None) -> str:
-    """Cancel an excursion by its ID."""
-    # If approval is rejected, this function body won't execute.
-    # If approval is granted, approval_result will contain the approval details.
-    
+async def cancel_excursion(
+    recommendation_id: int,
+    *,
+    config: Optional[RunnableConfig] = None,
+    approval_result=None,
+) -> str:
+    """Cancel an excursion by its ID for the current passenger."""
+    passenger_id = (config or {}).get("configurable", {}).get("passenger_id")
+
     conn = sqlite3.connect(db)
-    cursor = conn.cursor()
-
-    cursor.execute(
-        "UPDATE trip_recommendations SET booked = 0 WHERE id = ?", (recommendation_id,)
-    )
-    conn.commit()
-
-    if cursor.rowcount > 0:
-        conn.close()
-        return f"Excursion {recommendation_id} successfully cancelled."
-    else:
-        conn.close()
+    try:
+        cursor = conn.cursor()
+        if _table_has_passenger_id(cursor) and passenger_id:
+            cursor.execute(
+                "UPDATE trip_recommendations SET booked = 0, passenger_id = NULL WHERE id = ? AND (passenger_id = ? OR passenger_id IS NULL)",
+                (recommendation_id, passenger_id),
+            )
+        else:
+            cursor.execute(
+                "UPDATE trip_recommendations SET booked = 0 WHERE id = ?",
+                (recommendation_id,),
+            )
+        conn.commit()
+        if cursor.rowcount > 0:
+            return f"Excursion {recommendation_id} successfully cancelled."
         return f"No excursion found with ID {recommendation_id}."
+    finally:
+        conn.close()

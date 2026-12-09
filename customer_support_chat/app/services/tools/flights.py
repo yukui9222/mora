@@ -43,6 +43,142 @@ def fetch_user_flight_information(*, config: RunnableConfig) -> List[Dict]:
 
     return results
 
+_FARE_ALIASES = {
+    "economy": "Economy",
+    "经济舱": "Economy",
+    "经济": "Economy",
+    "comfort": "Comfort",
+    "超级经济舱": "Comfort",
+    "高端经济舱": "Comfort",
+    "business": "Business",
+    "商务舱": "Business",
+    "公务舱": "Business",
+    "first": "First",
+    "头等舱": "First",
+}
+
+
+def _normalize_fare_class(raw: Optional[str]) -> str:
+    if not raw:
+        return "Economy"
+    key = str(raw).strip().lower()
+    return _FARE_ALIASES.get(key, _FARE_ALIASES.get(str(raw).strip(), "Economy"))
+
+
+def _next_sequential_code(cursor: sqlite3.Cursor, table: str, column: str, prefix: str) -> str:
+    rows = cursor.execute(
+        f"SELECT {column} FROM {table} WHERE {column} LIKE ?", (f"{prefix}%",)
+    ).fetchall()
+    max_num = 0
+    for (val,) in rows:
+        suffix = str(val)[len(prefix):]
+        if suffix.isdigit():
+            max_num = max(max_num, int(suffix))
+    return f"{prefix}{max_num + 1:03d}"
+
+
+def _allocate_seat(cursor: sqlite3.Cursor, flight_id: int, fare_class: str) -> str:
+    taken = {
+        row[0]
+        for row in cursor.execute(
+            "SELECT seat_no FROM boarding_passes WHERE flight_id = ? AND seat_no IS NOT NULL",
+            (flight_id,),
+        ).fetchall()
+    }
+    if fare_class == "First":
+        candidates = [f"{r}{c}" for r in range(1, 3) for c in ("A", "C", "D", "F")]
+    elif fare_class == "Business":
+        candidates = [f"{r}{c}" for r in range(3, 7) for c in ("A", "C", "D", "F")]
+    else:
+        candidates = [f"{r}{c}" for r in range(11, 30) for c in ("A", "C", "D", "F", "B", "E")]
+    for seat in candidates:
+        if seat not in taken:
+            return seat
+    return "18A"
+
+
+@tool
+async def book_flight(
+    flight_id: int,
+    fare_conditions: str = "Economy",
+    *,
+    config: RunnableConfig,
+    approval_result=None,
+) -> str:
+    """Book a new flight ticket for the current passenger by flight_id.
+
+    Args:
+        flight_id: Real flight_id returned by search_flights.
+        fare_conditions: Cabin class (Economy, Comfort, Business, or First; defaults to Economy).
+    """
+    configuration = config.get("configurable", {})
+    passenger_id = configuration.get("passenger_id", None)
+    if not passenger_id:
+        raise ValueError("No passenger ID configured.")
+
+    fare_class = _normalize_fare_class(fare_conditions)
+    conn = sqlite3.connect(db)
+    try:
+        conn.execute("PRAGMA foreign_keys = ON")
+        cursor = conn.cursor()
+
+        flight = cursor.execute(
+            """
+            SELECT flight_id, flight_no, departure_airport, arrival_airport,
+                   scheduled_departure, scheduled_arrival, status
+            FROM flights
+            WHERE flight_id = ?
+            """,
+            (flight_id,),
+        ).fetchone()
+        if not flight:
+            return f"Flight {flight_id} was not found. Please search for a valid flight first."
+        if str(flight[6] or "").lower() == "cancelled":
+            return f"Flight {flight[1]} (ID {flight_id}) has been cancelled and cannot be booked."
+
+        existing = cursor.execute(
+            """
+            SELECT t.ticket_no
+            FROM tickets t
+            JOIN ticket_flights tf ON t.ticket_no = tf.ticket_no
+            WHERE t.passenger_id = ? AND tf.flight_id = ?
+            """,
+            (passenger_id, flight_id),
+        ).fetchone()
+        if existing:
+            return (
+                f"You already hold ticket {existing[0]} for flight {flight[1]} "
+                f"({flight[2]} -> {flight[3]}, {flight[4]})."
+            )
+
+        ticket_no = _next_sequential_code(cursor, "tickets", "ticket_no", "TKT")
+        book_ref = _next_sequential_code(cursor, "tickets", "book_ref", "BOOK")
+        seat_no = _allocate_seat(cursor, flight_id, fare_class)
+
+        with conn:
+            cursor.execute(
+                "INSERT INTO tickets (ticket_no, book_ref, passenger_id) VALUES (?, ?, ?)",
+                (ticket_no, book_ref, passenger_id),
+            )
+            cursor.execute(
+                "INSERT INTO ticket_flights (ticket_no, flight_id, fare_conditions) VALUES (?, ?, ?)",
+                (ticket_no, flight_id, fare_class),
+            )
+            cursor.execute(
+                "INSERT INTO boarding_passes (ticket_no, flight_id, seat_no) VALUES (?, ?, ?)",
+                (ticket_no, flight_id, seat_no),
+            )
+
+        return (
+            f"Flight booked successfully. Ticket: {ticket_no}, Booking Reference: {book_ref}, "
+            f"Flight: {flight[1]} ({flight[2]} -> {flight[3]}), "
+            f"Departure: {flight[4]}, Arrival: {flight[5]}, "
+            f"Cabin: {fare_class}, Seat: {seat_no}."
+        )
+    finally:
+        conn.close()
+
+
 @tool
 def search_flights(
     departure_airport: Optional[str] = None,

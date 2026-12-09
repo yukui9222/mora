@@ -75,3 +75,14 @@ evaluation/reports/
 
 # Backups created by non-destructive hotel schema migration
 *.hotel-backup-*
+
+# Frontend dependencies and build artifacts
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
+
+# Local resume & agent skill metadata
+/resume-zh_CN.tex
+/.agents/
+/skills-lock.json
+/evaluation/README.md

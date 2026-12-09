@@ -37,6 +37,7 @@ class WebHotelFlowTest(unittest.IsolatedAsyncioTestCase):
         from langgraph.prebuilt import tools_condition
         from openai import APIConnectionError
         from customer_support_chat.app.core.state import State
+        from customer_support_chat.app.services.skills.nodes import create_skill_preparation_node, route_prepared_skill
 
         test_dynamic_skills.AssistantSkillIntegrationTest.setUpClass()
         fixture = test_dynamic_skills.AssistantSkillIntegrationTest()
@@ -48,6 +49,7 @@ class WebHotelFlowTest(unittest.IsolatedAsyncioTestCase):
         self.stale_attempts = set()
         self.pending = {}
         self.logs = []
+        self.selection_calls = []
         self.session = {"session_id": "hotel-session", "config": {"thread_id": "hotel-thread", "passenger_id": "user-a"}}
         self.config = {"configurable": self.session["config"]}
         directory = tempfile.TemporaryDirectory()
@@ -135,8 +137,26 @@ class WebHotelFlowTest(unittest.IsolatedAsyncioTestCase):
         builder.add_node("book_hotel", hotel.hotel_booking_assistant)
         builder.add_node("book_hotel_safe_tools", namespace["create_tool_node_with_fallback"](hotel.book_hotel_safe_tools))
         builder.add_node("book_hotel_sensitive_tools", namespace["create_tool_node_with_fallback"](hotel.book_hotel_sensitive_tools))
+        def choose_skill(inputs, config):
+            payload = json.loads(inputs["selection_context"])
+            self.selection_calls.append(payload)
+            # Scripted selections isolate graph/tool/checkpoint behavior from live model accuracy.
+            workflows = {
+                "帮我预定这家酒店，10月9号到10月11号": "hotel-booking",
+                "帮我查询一下上海云端华庭酒店的剩余房间数量": "hotel-search",
+                "查询剩余房间": "hotel-search",
+                "帮我查询一下我现在的酒店预定信息": "hotel-booking-status",
+                "查询一下我的酒店预定信息": "hotel-booking-status",
+                "查询一下我的所有酒店预定信息": "hotel-booking-status",
+            }
+            return {"action": "load", "skill_names": [workflows[payload["user_request"]]], "clarification": ""}
+        builder.add_node("prepare_skill", create_skill_preparation_node(
+            RunnableLambda(choose_skill), {"book_hotel": hotel.hotel_booking_assistant.completion_tools},
+        ))
+        builder.add_conditional_edges("prepare_skill", route_prepared_skill,
+                                      {"book_hotel": "book_hotel", "skill_preparation_failed": END})
         builder.add_edge(START, "primary_assistant")
-        builder.add_edge("enter_book_hotel", "book_hotel")
+        builder.add_edge("enter_book_hotel", "prepare_skill")
         builder.add_conditional_edges("primary_assistant", namespace["route_primary_assistant"], {"enter_book_hotel": "enter_book_hotel", END: END})
         builder.add_conditional_edges("book_hotel", namespace["route_book_hotel"], {
             "book_hotel_safe_tools": "book_hotel_safe_tools", "book_hotel_sensitive_tools": "book_hotel_sensitive_tools", END: END,
@@ -173,6 +193,7 @@ class WebHotelFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response, self.service.APPROVAL_PROMPT, self.logs[-1])
         self.assertEqual(self.booking_count(), 0)
         self.assertEqual(self.graph.get_state(self.config).next, ("book_hotel_sensitive_tools",))
+        self.assertEqual(len(self.selection_calls), 1)
         return response
 
     async def test_approval_then_fresh_availability_and_owned_booking_query(self):
@@ -184,6 +205,7 @@ class WebHotelFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("Booking ID: 1" in response for response in responses))
         self.assertIn("当前没有待审批操作。", responses)
         self.assertFalse(self.pending)
+        self.assertEqual(len(self.selection_calls), 1)
         snapshot = self.graph.get_state(self.config)
         self.assertFalse(snapshot.next)
         self.assertIsNone(snapshot.values.get("active_skill_assistant"))

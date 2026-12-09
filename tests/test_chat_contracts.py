@@ -49,26 +49,24 @@ class ChatContractsTest(unittest.TestCase):
             / "customer_support_chat/app/services/assistants/hotel_booking_assistant.py"
         ).read_text()
 
-        from customer_support_chat.app.services.skills import SkillRegistry, SkillRuntime
+        from customer_support_chat.app.services.skills import SkillRegistry
 
-        runtime = SkillRuntime(SkillRegistry(ROOT / "skills"))
-        search = runtime.prepare("book_hotel", {"messages": [("user", "查询酒店空房")]})
-        status = runtime.prepare("book_hotel", {"messages": [("user", "我的酒店预订状态")]})
-
-        self.assertIn("Always call search_hotels", search["skill_context"])
-        self.assertIn("Do not answer from previous hotel search results", search["skill_context"])
-        self.assertIn("ALWAYS use fetch_user_hotel_bookings", status["skill_context"])
+        registry = SkillRegistry(ROOT / "skills")
+        workflows = {skill.name: registry.load(skill)["body"] for skill in registry.discover()
+                     if skill.name in {"hotel-search", "hotel-booking-status"}}
+        self.assertIn("Always call search_hotels", workflows["hotel-search"])
+        self.assertIn("Do not answer from previous hotel search results", workflows["hotel-search"])
+        self.assertIn("ALWAYS use fetch_user_hotel_bookings", workflows["hotel-booking-status"])
         self.assertIn("available_rooms", hotel_assistant)
         self.assertIn("fetch_user_hotel_bookings", hotel_assistant)
         self.assertIn("booking_id, not hotel_id", hotel_assistant)
 
     def test_car_assistant_books_rental_when_booking_request_includes_dates(self):
-        from customer_support_chat.app.services.skills import SkillRegistry, SkillRuntime
+        from customer_support_chat.app.services.skills import SkillRegistry
 
-        runtime = SkillRuntime(SkillRegistry(ROOT / "skills"))
-        car_assistant = runtime.prepare("book_car_rental", {
-            "messages": [("user", "预订租车，2030-01-10 到 2030-01-12")],
-        })["skill_context"]
+        registry = SkillRegistry(ROOT / "skills")
+        car_assistant = registry.load(next(skill for skill in registry.discover()
+                                          if skill.name == "car-booking"))["body"]
 
         self.assertIn("If the user asks to book", car_assistant)
         self.assertIn("use book_car_rental", car_assistant)

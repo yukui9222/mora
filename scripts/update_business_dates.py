@@ -236,17 +236,28 @@ def process(path: Path, base_date: dt.date, dry_run: bool) -> dict[str, Any]:
             con.execute("BEGIN")
             try:
                 for table, table_columns in columns.items():
-                    for column, _ in table_columns:
-                        query = f"SELECT rowid, {quote_ident(column)} FROM {quote_ident(table)}"
-                        update = f"UPDATE {quote_ident(table)} SET {quote_ident(column)}=? WHERE rowid=?"
-                        for rowid, value in con.execute(query).fetchall():
+                    col_names = [col for col, _ in table_columns]
+                    select_cols = ", ".join(quote_ident(col) for col in col_names)
+                    set_clause = ", ".join(f"{quote_ident(col)}=?" for col in col_names)
+                    query = f"SELECT rowid, {select_cols} FROM {quote_ident(table)}"
+                    update = f"UPDATE {quote_ident(table)} SET {set_clause} WHERE rowid=?"
+                    for row in con.execute(query).fetchall():
+                        rowid = row[0]
+                        old_vals = list(row[1:])
+                        new_vals = []
+                        row_changed = False
+                        for value in old_vals:
                             if parse_temporal(value) is None:
+                                new_vals.append(value)
                                 continue
-                            new_value = shifted_text(value, shift_days)
-                            if new_value != value:
-                                con.execute(update, (new_value, rowid))
-                                changed_row_keys.add((table, rowid))
+                            shifted = shifted_text(value, shift_days)
+                            new_vals.append(shifted)
+                            if shifted != value:
+                                row_changed = True
                                 result["changed_cells"] += 1
+                        if row_changed:
+                            con.execute(update, (*new_vals, rowid))
+                            changed_row_keys.add((table, rowid))
                 con.commit()
             except Exception:
                 con.rollback()

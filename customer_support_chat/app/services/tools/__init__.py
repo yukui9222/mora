@@ -4,6 +4,7 @@ from .lookup import lookup_policy, search_faq
 from .flights import (
     fetch_user_flight_information,
     search_flights,
+    book_flight,
     update_ticket_to_new_flight,
     cancel_ticket,
 )
@@ -37,6 +38,7 @@ __all__ = [
     "search_faq",
     "fetch_user_flight_information",
     "search_flights",
+    "book_flight",
     "update_ticket_to_new_flight",
     "cancel_ticket",
     "search_car_rentals",
